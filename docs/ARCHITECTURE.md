@@ -1,0 +1,163 @@
+# EldenOS Architecture
+
+This document describes the foundation milestone: how the Android app, the
+Expo Web export, Nginx, FastAPI and PostgreSQL communicate.
+
+## Components
+
+| Component | Container / process | Responsibility |
+| --- | --- | --- |
+| `web` | `nginx:alpine` | Serves the static Expo Web export and reverse-proxies `/api/` |
+| `backend` | `python:3.13-slim` + Uvicorn | FastAPI application, configuration, database checks |
+| `db` | `postgres:18-alpine` | Persistent PostgreSQL database |
+| Android app | Expo Go on a phone | Same React Native codebase, calls the backend directly |
+
+## Network topology
+
+```
+                    Docker Compose network: eldenos
+┌──────────────────────────────────────────────────────────────┐
+│                                                              │
+│  ┌─────────────┐      /api/*       ┌──────────────────────┐  │
+│  │    web      │ ────────────────► │      backend         │  │
+│  │ nginx :80   │                   │  uvicorn :8000       │  │
+│  │             │                   │                      │  │
+│  │ static dist │                   │  SQLAlchemy          │  │
+│  └─────────────┘                   └──────────┬───────────┘  │
+│        ▲                                      │ db:5432      │
+│        │                                      ▼              │
+│        │                           ┌──────────────────────┐  │
+│        │                           │         db           │  │
+│        │                           │  postgres:18-alpine  │  │
+│        │                           │  volume: pgdata      │  │
+│        │                           └──────────────────────┘  │
+└────────┼─────────────────────────────────────────────────────┘
+         │ host port 8080
+         │
+   Browser (Expo Web)
+
+   Android phone ──► host port 8000 ──► backend
+                     (EXPO_PUBLIC_API_URL)
+```
+
+Only two host ports are published:
+
+- `8080` → `web:80`
+- `8000` → `backend:8000`
+
+PostgreSQL is **not** published. The host's own PostgreSQL on `5432` is
+therefore irrelevant to this stack.
+
+## Request flows
+
+### Web
+
+1. The browser loads `http://localhost:8080`.
+2. Nginx serves `index.html` and the hashed Expo bundle from
+   `/usr/share/nginx/html`.
+3. The app calls `GET /api/v1/ping` on the same origin.
+4. Nginx matches `location /api/` and proxies to `http://backend:8000`,
+   preserving the path.
+5. FastAPI runs `SELECT 1` through SQLAlchemy and returns JSON.
+6. If the backend is unreachable, Nginx returns
+   `503 {"detail":"Backend temporarily unavailable"}`.
+
+Because the browser only talks to one origin, no CORS configuration is needed
+for the web build. CORS remains permissive for local Expo development.
+
+### Android
+
+1. Expo Go loads the JavaScript bundle from the Metro dev server on the
+   developer machine.
+2. The app reads `EXPO_PUBLIC_API_URL` (for example
+   `http://192.168.1.10:8000`) and calls `/api/v1/ping` directly.
+3. If the variable is missing, the UI shows a configuration message instead of
+   silently calling `localhost`, which would point at the phone.
+
+`EXPO_PUBLIC_*` values are inlined into the bundle at build time. They are
+public by definition and must never contain secrets.
+
+## Configuration
+
+`backend/app/core/config.py` uses `pydantic-settings`:
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgresql+psycopg2://elden:elden_dev_password@db:5432/eldenos` | Compose overrides with the same internal hostname |
+| `DB_CONNECT_TIMEOUT_SECONDS` | `3` | Keeps health checks fast |
+| `ENVIRONMENT` | `development` | Informational |
+| `LLM_ENABLED` | `false` | Reserved for the next milestone |
+| `OPENAI_API_KEY` | empty | Never required at startup |
+| `CORS_ORIGINS` | `*` | Comma-separated list |
+
+No `.env` file is required. `pydantic-settings` reads one if present, but the
+defaults are sufficient for Compose.
+
+## Health and startup ordering
+
+```
+db (pg_isready) ──healthy──► backend (/health) ──healthy──► web (GET /)
+```
+
+- `db` healthcheck: `pg_isready -U elden -d eldenos`.
+- `backend` healthcheck: Python standard-library `urllib` request to
+  `http://127.0.0.1:8000/health`. `curl` is not installed in
+  `python:3.13-slim`.
+- `web` healthcheck: BusyBox `wget` against `http://127.0.0.1/`.
+
+`/health` returns `200 {"status":"ok","db":"ok"}` only after a real
+`SELECT 1`. If PostgreSQL is down it returns
+`503 {"status":"degraded","db":"unavailable"}`. The Docker healthcheck treats
+any non-200 response as unhealthy, so `web` will not start until the backend
+can actually reach the database.
+
+## Database
+
+- PostgreSQL 18 changed its default `PGDATA` to
+  `/var/lib/postgresql/18/docker` and its declared volume to
+  `/var/lib/postgresql`. The Compose volume is mounted at
+  `/var/lib/postgresql` accordingly.
+- The engine is synchronous (`create_engine`) with `pool_pre_ping=True`.
+- `check_database()` logs only the exception class name. Connection strings and
+  passwords never appear in logs or API responses.
+- Models and Alembic migrations are intentionally deferred to the next
+  milestone.
+
+## Frontend structure
+
+- `mobile/App.tsx` — the single foundation screen and its states.
+- `mobile/src/api/client.ts` — platform-aware base URL resolution, timeout and
+  error normalisation.
+- `mobile/src/theme.ts` — large-type, high-contrast design tokens.
+- `mobile/app.json` — `web.bundler: "metro"`, `web.output: "single"`.
+
+The web export is produced at image build time with
+`npx expo export --platform web`. Metro's development server is never exposed
+to evaluators.
+
+## Reproducible Linux builds
+
+`package-lock.json` is generated on Windows during development. npm lockfiles
+can omit Linux-only optional binaries (for example
+`@rollup/rollup-linux-x64-gnu` and `lightningcss-linux-x64-gnu`), which breaks
+`npm ci` inside `node:24-alpine`.
+
+If the Docker build fails with a missing native module, regenerate the lockfile
+inside Linux:
+
+```bash
+docker run --rm -v "$PWD/mobile:/app" -w /app node:24-alpine \
+  npm install --package-lock-only --no-audit --no-fund
+```
+
+Then rebuild. Do not "fix" this by ignoring install errors.
+
+## Extension points for the next milestones
+
+- `backend/app/models/` — SQLAlchemy models for plans and actions.
+- `backend/alembic/` — migrations.
+- `backend/app/services/parser.py` — deterministic multi-intent parser.
+- `backend/app/services/llm.py` — optional structured-output LLM adapter with
+  deterministic fallback.
+- `backend/app/services/executor.py` — action execution and result reporting.
+- `mobile/app/` — review, clarification and confirmation screens.

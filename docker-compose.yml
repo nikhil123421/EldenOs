@@ -1,0 +1,80 @@
+name: eldenos
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-elden}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-elden_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-eldenos}
+    volumes:
+      # PostgreSQL 18+ keeps PGDATA under /var/lib/postgresql/<major>/docker,
+      # so the volume must be mounted at /var/lib/postgresql.
+      - eldenos_pgdata:/var/lib/postgresql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-elden} -d ${POSTGRES_DB:-eldenos}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - eldenos
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-elden}:${POSTGRES_PASSWORD:-elden_dev_password}@db:5432/${POSTGRES_DB:-eldenos}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+    networks:
+      - eldenos
+
+  web:
+    build:
+      context: ./mobile
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - eldenos
+
+volumes:
+  eldenos_pgdata:
+
+networks:
+  eldenos:
+    driver: bridge

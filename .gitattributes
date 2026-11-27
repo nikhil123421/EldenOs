@@ -1,0 +1,11 @@
+# Normalise text files to LF so Dockerfiles and shell scripts behave the same
+# on Windows, macOS and Linux checkouts.
+* text=auto eol=lf
+
+# Binary assets must not be normalised.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
