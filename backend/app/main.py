@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes.health import router as system_router
+from app.api.routes.plans import router as plans_router
 from app.core.config import get_settings
 
 logging.basicConfig(
@@ -18,7 +19,7 @@ settings = get_settings()
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
-    description="EldenOS backend foundation: health and connectivity only.",
+    description="EldenOS backend: health, connectivity and plan lifecycle.",
 )
 
 app.add_middleware(
@@ -30,6 +31,7 @@ app.add_middleware(
 )
 
 app.include_router(system_router)
+app.include_router(plans_router)
 
 
 @app.get("/", include_in_schema=False)

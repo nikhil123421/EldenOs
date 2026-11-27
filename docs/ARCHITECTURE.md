@@ -118,10 +118,40 @@ can actually reach the database.
   `/var/lib/postgresql`. The Compose volume is mounted at
   `/var/lib/postgresql` accordingly.
 - The engine is synchronous (`create_engine`) with `pool_pre_ping=True`.
+- `get_db()` yields a request-scoped `Session` and closes it in `finally`.
 - `check_database()` logs only the exception class name. Connection strings and
   passwords never appear in logs or API responses.
-- Models and Alembic migrations are intentionally deferred to the next
-  milestone.
+- `plans` and `actions` are created by Alembic migration
+  `0001_create_plans_and_actions`. The backend entrypoint runs
+  `alembic upgrade head` before Uvicorn starts.
+- UUID and JSON columns use SQLAlchemy's generic `Uuid` and `JSON` types, so the
+  same models work on PostgreSQL and in isolated SQLite tests.
+- `actions` has a unique constraint on `(plan_id, position)` and a cascading
+  foreign key to `plans`.
+
+## Plan lifecycle
+
+```
+POST /api/v1/plans
+        │
+        ├── clarifications or missing fields ──► needs_clarification
+        │                                          (confirmation returns 409)
+        └── otherwise ─────────────────────────► pending_confirmation
+                                                   │
+                                    POST .../confirm
+                                                   ▼
+                                               confirmed
+                                          actions: approved
+                                                   │
+                                    (execution arrives in a later milestone)
+                                                   ▼
+                          executing → completed / partially_completed / failed
+```
+
+Confirmation is a safety boundary: it records the user's decision and moves
+eligible actions to `approved`, but it never executes an action, never marks an
+action `succeeded`, and never fabricates a result. Repeated confirmation is
+idempotent.
 
 ## Frontend structure
 
@@ -154,8 +184,6 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Extension points for the next milestones
 
-- `backend/app/models/` — SQLAlchemy models for plans and actions.
-- `backend/alembic/` — migrations.
 - `backend/app/services/parser.py` — deterministic multi-intent parser.
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
   deterministic fallback.
