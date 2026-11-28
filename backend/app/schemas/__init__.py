@@ -1,5 +1,6 @@
 """Pydantic request and response schemas."""
 
+from app.schemas.parse import ParseRequest
 from app.schemas.plan import (
     ActionCreate,
     ActionResponse,
@@ -11,6 +12,7 @@ from app.schemas.plan import (
 __all__ = [
     "ActionCreate",
     "ActionResponse",
+    "ParseRequest",
     "PlanConfirmResponse",
     "PlanCreate",
     "PlanResponse",

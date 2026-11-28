@@ -187,10 +187,10 @@ EldenOS/
 │   │   ├── core/config.py
 │   │   ├── db/{base.py,session.py}
 │   │   ├── models/{plan.py,action.py,enums.py,mixins.py}
-│   │   ├── schemas/plan.py
-│   │   ├── services/plan_service.py
-│   │   └── api/routes/{health.py,plans.py}
-│   └── tests/{conftest.py,test_health.py,test_models.py,test_plans_api.py}
+│   │   ├── schemas/{plan.py,parse.py}
+│   │   ├── services/{plan_service.py,parser.py}
+│   │   └── api/routes/{health.py,plans.py,parse.py}
+│   └── tests/{conftest.py,test_health.py,test_models.py,test_plans_api.py,test_parser.py,test_parse_api.py}
 └── mobile/
     ├── Dockerfile
     ├── nginx.conf
@@ -213,6 +213,8 @@ EldenOS/
   states, with a retry action.
 - The Android app is designed to show a clear configuration message when
   `EXPO_PUBLIC_API_URL` is missing (not yet verified on a physical device).
+- `POST /api/v1/parse` converts a natural-language instruction into a draft
+  plan without persisting it or executing anything.
 - `POST /api/v1/plans` persists a plan and its ordered actions transactionally.
 - `GET /api/v1/plans/{id}` returns the plan with actions ordered by position.
 - `POST /api/v1/plans/{id}/confirm` records confirmation and moves eligible
@@ -245,6 +247,85 @@ curl -i http://localhost:8000/health
 docker compose start db
 ```
 
+## Instruction parsing API
+
+`POST /api/v1/parse` converts a natural-language instruction into a draft
+`PlanCreate` object. It is deterministic, rule-based, and works without an LLM
+key. The draft is **not persisted** and no action is executed.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/parse` | Parse an instruction into a draft plan |
+
+### Example
+
+```bash
+curl -X POST http://localhost:8000/api/v1/parse \
+  -H "Content-Type: application/json" \
+  -d '{
+    "source_text": "Remind me to take my medicine tomorrow at 8 AM, add my doctor appointment tomorrow at 10 AM to my calendar, and prepare a WhatsApp message for Rahul saying I will meet him after the appointment."
+  }'
+```
+
+The response is a `PlanCreate` draft with three actions. Pass it unchanged to
+`POST /api/v1/plans` to persist it:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/plans \
+  -H "Content-Type: application/json" \
+  -d @draft.json
+```
+
+### Supported action categories
+
+| Type | Example | Required payload fields |
+| --- | --- | --- |
+| `reminder` | "Remind me to take my medicine tomorrow at 8 AM" | `description`, `date`, `time` |
+| `calendar_event` | "Add my doctor's appointment tomorrow at 10 AM to my calendar" | `title`, `date`, `time` |
+| `whatsapp_message` | "Prepare a WhatsApp message for Rahul saying I will be late" | `recipient_name`, `message_body` |
+
+All reminder and calendar payloads include `"timezone": "Asia/Kolkata"`.
+Calendar payloads may include `location` when it is explicitly stated.
+
+### Missing fields and clarifications
+
+Missing information is omitted from the payload and listed in
+`missing_fields`. The draft also contains concise clarification questions:
+
+- Missing time: `"time"` + "What time should I remind you about ...?"
+- Ambiguous hour: `"time_period"` + "Did you mean 8 AM or 8 PM?"
+- Missing date: `"date"` + "When should I remind you about ...?"
+- Missing WhatsApp recipient: `"recipient_name"` + "Who should I prepare the WhatsApp message for?"
+- Missing WhatsApp body: `"message_body"` + "What should the message to Rahul say?"
+
+A plan with any missing fields is persisted as `needs_clarification` by
+`POST /api/v1/plans`. Complete actions in the same instruction are preserved.
+
+### Date and time conventions
+
+- Timezone: `Asia/Kolkata` (+05:30, no DST).
+- Dates are stored as `YYYY-MM-DD`; times as 24-hour `HH:MM`.
+- `today`, `tomorrow`, `day after tomorrow`, `aaj`, `kal`, `parso` are supported.
+- `kal` is interpreted as tomorrow only in a clearly future-oriented action
+  (reminder/calendar). Otherwise the parser asks for clarification.
+- A bare weekday means the next occurrence strictly after the reference date.
+  If the reference date is that weekday, it means the following week.
+- An explicit month/day without a year uses the reference year when the date is
+  today or later, otherwise the following year.
+- `8 AM`, `8 PM`, `08:30`, `20:30`, `8 in the morning`, `6 in the evening`,
+  `8 baje subah`, and `subah 8 baje` are supported.
+- A bare hour such as "at 8" or "8 baje" is ambiguous and produces a
+  clarification instead of a guessed AM/PM.
+
+### Deterministic limitations
+
+This is an initial rule-based parser, not a general language model. It supports
+English and a small set of common Hinglish patterns. It does not understand
+arbitrary Hindi or regional-language sentences, free-form relative dates such
+as "next month", recurring reminders, or multiple recipients. Unsupported
+instructions return HTTP 422 with a clear message. The optional LLM layer can
+extend coverage later without changing the `PlanCreate` contract.
+
 ## Plan lifecycle API
 
 A plan is one user instruction plus one or more structured actions. The API
@@ -265,8 +346,8 @@ curl -X POST http://localhost:8000/api/v1/plans \
     "source_text": "Remind me to take my medicine tomorrow at 8 and add my doctor appointment at 10 to my calendar.",
     "summary": "A medicine reminder and a calendar event.",
     "actions": [
-      {"action_type": "reminder", "title": "Take medicine", "payload": {"date": "tomorrow", "time": "08:00"}, "missing_fields": []},
-      {"action_type": "calendar_event", "title": "Doctor appointment", "payload": {"date": "tomorrow", "time": "10:00"}, "missing_fields": []}
+      {"action_type": "reminder", "title": "Take medicine", "payload": {"description": "Take medicine", "date": "2026-11-28", "time": "08:00", "timezone": "Asia/Kolkata"}, "missing_fields": []},
+      {"action_type": "calendar_event", "title": "Doctor appointment", "payload": {"title": "Doctor appointment", "date": "2026-11-28", "time": "10:00", "timezone": "Asia/Kolkata"}, "missing_fields": []}
     ],
     "clarifications": []
   }'
@@ -299,7 +380,7 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 ## Not implemented yet
 
 - Voice capture and Wispr Flow dictation flow.
-- Natural-language parsing and multi-task planning.
+- LLM-based parsing and broader Hindi/regional-language coverage.
 - Clarification question and confirmation screens in the UI.
 - Actual reminder, calendar and WhatsApp execution.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).

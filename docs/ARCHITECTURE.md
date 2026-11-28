@@ -153,6 +153,53 @@ eligible actions to `approved`, but it never executes an action, never marks an
 action `succeeded`, and never fabricates a result. Repeated confirmation is
 idempotent.
 
+## Instruction parser
+
+`POST /api/v1/parse` turns an instruction into a draft `PlanCreate` without
+touching the database. The parser lives in
+`backend/app/services/parser.py` and uses only the standard library.
+
+### Segmentation
+
+The parser scans clause boundaries (commas, semicolons, sentence ends, and the
+connectors "and", "also", "then", "plus", "aur"). A boundary becomes a new
+action only when the following clause contains a supported intent cue. This
+keeps message bodies intact:
+
+- "Prepare a message for Rahul saying I will call him tomorrow and tell him
+  about the appointment" stays one WhatsApp action.
+- "Prepare a message for Rahul saying hello, remind me to take my medicine
+  tomorrow at 8 AM" becomes two actions.
+
+### Intent cues
+
+| Intent | Cues |
+| --- | --- |
+| Reminder | `remind`, `reminder`, `yaad dila` |
+| Calendar | `calendar`, `schedule`, `add/put/create ... appointment/meeting/visit/event` |
+| WhatsApp | `whatsapp`, `message`, `text`, `bhej`, `prepare/draft/send ... message` |
+
+Reminder cues take precedence, so "remind me about my appointment" is a
+reminder, not a calendar event.
+
+### Payload contract
+
+| Type | Payload |
+| --- | --- |
+| `reminder` | `description`, `date` (`YYYY-MM-DD`), `time` (`HH:MM`), `timezone` (`Asia/Kolkata`) |
+| `calendar_event` | `title`, `date`, `time`, `timezone`, optional `location` |
+| `whatsapp_message` | `recipient_name`, `message_body` |
+
+Missing values are omitted from the payload and listed in `missing_fields`.
+An hour without AM/PM is reported as `time_period`, not guessed.
+
+### Determinism
+
+The parser accepts an optional reference datetime. The API exposes it as
+`reference_datetime` for tests and demos; production callers omit it and the
+parser uses the current time in `Asia/Kolkata`. Identical input and reference
+produce identical output. No network, LLM or external NLP dependency is used.
+
 ## Frontend structure
 
 - `mobile/App.tsx` — the single foundation screen and its states.
@@ -184,7 +231,6 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Extension points for the next milestones
 
-- `backend/app/services/parser.py` — deterministic multi-intent parser.
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
   deterministic fallback.
 - `backend/app/services/executor.py` — action execution and result reporting.
