@@ -1,6 +1,14 @@
-import { StyleSheet, Text, View } from "react-native";
+import {
+  Linking,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 
 import type { ActionDraft } from "../api/client";
+import { getWebCalendarDraftUrl } from "../services/calendarTypes";
 import { colors, radius, spacing, typography } from "../theme";
 import { formatDate, formatTime } from "../utils/format";
 
@@ -36,7 +44,7 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function detailRows(action: ActionDraft): { label: string; value: string }[] {
+function detailRows(action: ActionCardAction): { label: string; value: string }[] {
   const payload = action.payload ?? {};
   const rows: { label: string; value: string }[] = [];
 
@@ -79,6 +87,11 @@ function detailRows(action: ActionDraft): { label: string; value: string }[] {
     const timezone = asString(payload.timezone);
     if (timezone) {
       rows.push({ label: "Time zone", value: timezone });
+    }
+    const result = action.result as Record<string, unknown> | undefined;
+    const calendarTitle = asString(result?.calendar_title);
+    if (calendarTitle) {
+      rows.push({ label: "Calendar", value: calendarTitle });
     }
   } else {
     const recipient = asString(payload.recipient_name);
@@ -131,7 +144,10 @@ function statusMeta(
   }
 }
 
-type ActionCardAction = ActionDraft & { error_message?: string | null };
+type ActionCardAction = ActionDraft & {
+  error_message?: string | null;
+  result?: Record<string, unknown> | null;
+};
 
 type Props = {
   action: ActionCardAction;
@@ -148,14 +164,27 @@ export function ActionCard({ action, index, status }: Props) {
   const rows = detailRows(action);
   const missing = action.missing_fields ?? [];
   const baseStatusInfo = statusMeta(status);
-  const statusInfo =
-    action.action_type === "reminder" && status === "succeeded"
-      ? {
-          label: "Reminder scheduled",
-          color: "#166534",
-          background: "#DCFCE7",
-        }
-      : baseStatusInfo;
+  let statusInfo = baseStatusInfo;
+
+  if (action.action_type === "reminder" && status === "succeeded") {
+    statusInfo = {
+      label: "Reminder scheduled",
+      color: "#166534",
+      background: "#DCFCE7",
+    };
+  } else if (action.action_type === "calendar_event" && status === "succeeded") {
+    statusInfo = {
+      label: "Calendar event created",
+      color: "#065F46",
+      background: "#ECFDF5",
+    };
+  } else if (action.action_type === "calendar_event" && status === "approved") {
+    statusInfo = {
+      label: "Ready to add to your calendar",
+      color: "#065F46",
+      background: "#ECFDF5",
+    };
+  }
 
   const accessibilityLabel = [
     `Action ${index + 1}. ${category.label}. ${action.title}.`,
@@ -192,6 +221,38 @@ export function ActionCard({ action, index, status }: Props) {
 
       {action.action_type === "whatsapp_message" ? (
         <Text style={styles.note}>Prepared message - not sent.</Text>
+      ) : null}
+
+      {action.action_type === "calendar_event" && status === "approved" ? (
+        <Text style={styles.calendarNote}>Ready to add to your calendar.</Text>
+      ) : null}
+
+      {action.action_type === "calendar_event" &&
+      Platform.OS === "web" &&
+      status === "awaiting_device_execution" ? (
+        <View style={styles.webNoticeBox}>
+          <Text style={styles.webNoticeText}>
+            Calendar events can be created from the Android app. This browser
+            cannot access your device calendar.
+          </Text>
+          {getWebCalendarDraftUrl(action) ? (
+            <Pressable
+              accessibilityRole="link"
+              accessibilityLabel="Open calendar draft in external Google Calendar"
+              onPress={() => {
+                const url = getWebCalendarDraftUrl(action);
+                if (url) {
+                  void Linking.openURL(url);
+                }
+              }}
+              style={styles.webDraftButton}
+            >
+              <Text style={styles.webDraftButtonText}>
+                Open draft in Google Calendar
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
 
       {missing.length > 0 ? (
@@ -335,5 +396,37 @@ const styles = StyleSheet.create({
   statusText: {
     fontSize: typography.caption,
     fontWeight: "800",
+  },
+  calendarNote: {
+    fontSize: typography.body,
+    color: "#065F46",
+    fontWeight: "600",
+    marginTop: spacing.sm,
+  },
+  webNoticeBox: {
+    backgroundColor: "#F3F4F6",
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  webNoticeText: {
+    fontSize: typography.caption,
+    color: colors.textMuted,
+    lineHeight: 20,
+  },
+  webDraftButton: {
+    marginTop: spacing.xs,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignSelf: "flex-start",
+  },
+  webDraftButtonText: {
+    fontSize: typography.caption,
+    color: colors.accent,
+    fontWeight: "700",
   },
 });

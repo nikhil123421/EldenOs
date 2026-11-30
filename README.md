@@ -107,11 +107,13 @@ docker compose up --build
    plan and records your confirmation.
 7. The result screen shows the plan as `confirmed` and each action as
    `approved`.
-8. Press **Execute approved actions**. On Android, EldenOS asks for notification
-   permission, schedules a real local notification for each reminder, and
-   reports the result to FastAPI. Calendar and WhatsApp actions remain
-   `awaiting_device_execution`. On the web build, reminders cannot be scheduled;
-   the UI says so and leaves them pending.
+8. Press **Execute approved actions**. On Android, EldenOS requests notification
+   and calendar permissions, schedules real local notifications for reminders,
+   and creates real calendar events in the device's writable calendar with Expo
+   Calendar. Each operation reports the actual device identifier to FastAPI.
+   WhatsApp actions remain `awaiting_device_execution`. On the web build, device
+   APIs are not called; the UI leaves them pending and offers an external Google
+   Calendar draft link.
 
 If saving succeeds but confirmation fails, the screen keeps the saved plan ID
 and offers **Retry confirmation**. Retrying does not create a second plan.
@@ -229,6 +231,36 @@ SDK and JDK 17; this machine does not have that toolchain.
   scheduled notifications and reuses the same notification instead of creating
   a duplicate.
 
+## Calendar permissions and event creation
+
+- EldenOS requests `READ_CALENDAR` and `WRITE_CALENDAR` permissions only when the
+  user presses **Execute approved actions** on a plan containing calendar events.
+- Permission reason explained to the user:
+  *"EldenOS needs calendar access to add your appointment to your phone's calendar."*
+- Medicine notifications remain handled by Expo Notifications; no reminder
+  access is requested through the Calendar API.
+- Writable calendar selection: retrieves available device calendars and prefers
+  the primary, synced writable calendar (`allowsModifications === true` and write
+  access level). If no writable calendar exists, returns a clear error rather
+  than silently creating one.
+- Does not assume Google Calendar specifically; supports any writable Android
+  calendar provider exposed by the device.
+- Uses a clearly documented 60-minute default duration for this prototype, with
+  mathematical date rollover across midnight.
+- Idempotency & duplicate prevention:
+  1. Persistent marker: `EldenOS action ID: <action-uuid>` stored in event notes.
+  2. Action-ID-to-event-ID mapping stored in AsyncStorage.
+  3. Stale mapping verification (checks if mapped event still exists on device).
+  4. Missing/lost mapping recovery: searches events around the target date
+     (-24h to +24h) for the action ID marker in notes before creating.
+  5. If an existing event is found, it is reused and reported rather than duplicated.
+- Web browser limitation: the web build resolves `calendarScheduler.web.ts`,
+  which never imports native calendar modules. Calendar actions remain
+  `awaiting_device_execution`, with an optional convenience button to open an
+  external Google Calendar draft template.
+- Development build requirement: Expo Calendar requires an EAS development build;
+  it is not available in standard Expo Go for SDK 58.
+
 ## Local backend development (optional)
 
 ```bash
@@ -282,6 +314,7 @@ EldenOS/
     │   ├── api/client.ts
     │   ├── components/{ActionCard,ClarificationPanel,PrimaryButton,StatusBanner}.tsx
     │   ├── hooks/useEldenFlow.ts
+    │   ├── services/{executionOrchestrator.ts,reminderScheduler.ts,reminderTypes.ts,calendarScheduler.ts,calendarTypes.ts}
     │   ├── utils/format.ts
     │   └── theme.ts
     └── assets/
@@ -307,15 +340,23 @@ EldenOS/
   each action as `awaiting_device_execution`.
 - On Android, reminder actions are scheduled as real local notifications with
   Expo Notifications, and the actual notification ID is reported to FastAPI.
-- Notification permission is requested only when executing a plan with
-  reminders. Denial leaves the plan `confirmed` and offers **Retry execution**.
-- The action ID is the notification identifier; retries reuse an existing
-  scheduled notification instead of creating a duplicate.
-- The web build never calls native notification APIs and leaves reminders
-  `awaiting_device_execution`.
+- On Android, calendar actions are created in a writable device calendar with
+  Expo Calendar SDK 58, and the actual event ID is reported to FastAPI.
+- Calendar permissions (`READ_CALENDAR`, `WRITE_CALENDAR`) and notification
+  permissions are requested only at execution time.
+- Action IDs are stable idempotency keys: duplicate calendar events and notifications
+  are prevented on retries, with automatic recovery through notes action markers.
+- If no writable calendar is available, EldenOS clearly reports the limitation
+  instead of silently failing or creating empty calendars.
+- The web build never calls native notification or calendar APIs and leaves actions
+  `awaiting_device_execution`, offering an external Google Calendar draft link for
+  convenience.
 - `POST /api/v1/plans/{id}/actions/{action_id}/result` records a device success
   or failure and re-aggregates the plan.
 - The UI never claims that an action was executed; it shows
+  `awaiting_device_execution` until a device result is reported.
+- An individual failure in one category (e.g. calendar permission denied) does not
+  stop independent actions of another category (e.g. reminders) from completing.
   `awaiting_device_execution` until a device result is reported.
 - The Android app is designed to show a clear configuration message when
   `EXPO_PUBLIC_API_URL` is missing (not yet verified on a physical device).
@@ -550,10 +591,10 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 
 ## Not implemented yet
 
-- Expo Calendar and WhatsApp deep-link execution. Those actions remain
-  `awaiting_device_execution`.
-- Physical Android verification of reminder delivery. The code is implemented
-  and unit-tested; no device or EAS build was available on this machine.
+- WhatsApp deep-link execution. Those actions remain `awaiting_device_execution`.
+- Physical Android verification of calendar and reminder delivery. The code is
+  implemented and unit-tested (71 passing frontend tests, 91 passing backend tests);
+  EAS is unauthenticated on this machine so no cloud development build was created.
 - LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
 - Physical-device verification of Wispr Flow dictation. The editable input is

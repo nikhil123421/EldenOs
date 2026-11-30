@@ -304,27 +304,32 @@ POST /api/v1/parse ──► draft (actions + clarifications)
                       │          executing + awaiting_device_execution cards
                       │                  │
                       │                  ▼
-                      │          reminderScheduler (Android)
-                      │          ├── permission + channel
-                      │          ├── reuse existing notification by action ID
-                      │          └── scheduleNotificationAsync
-                      │                  │
-                      │                  ▼
-                      │          POST .../actions/{id}/result
+                      │          executePlanActions (Android)
+                      │          ├── reminderScheduler (Expo Notifications)
+                      │          │   ├── permission + channel
+                      │          │   ├── reuse existing notification by action ID
+                      │          │   └── scheduleNotificationAsync
+                      │          ├── calendarScheduler (Expo Calendar SDK 58)
+                      │          │   ├── READ/WRITE_CALENDAR permissions
+                      │          │   ├── writable calendar selection
+                      │          │   ├── reuse existing event via notes marker / AsyncStorage
+                      │          │   └── calendar.createEvent
+                      │          └── POST .../actions/{id}/result (per action)
                       │                  │
                       │                  ▼
                       │          reminder: succeeded
-                      │          calendar/WhatsApp: awaiting
+                      │          calendar: succeeded
+                      │          WhatsApp: awaiting_device_execution
                       └── failure ──► keep plan ID, offer Retry confirmation
 ```
 
 The client never marks an action `succeeded` without a real device result.
-Confirmation only records approval. On Android, the reminder scheduler performs
-the device operation and reports the actual notification ID; calendar and
-WhatsApp remain pending. On web, no native notification API is called. The web
-build calls the same relative `/api/...` paths as the direct backend API; Nginx
-proxies them unchanged, and the two paths return identical parser results for
-the same request body.
+Confirmation only records approval. On Android, the reminder and calendar
+schedulers perform actual device operations and report real IDs; WhatsApp
+remains pending. On web, no native device APIs are called. The web build calls
+the same relative `/api/...` paths as the direct backend API; Nginx proxies them
+unchanged, and the two paths return identical parser results for the same
+request body.
 
 ## Reminder execution
 
@@ -349,7 +354,8 @@ the same request body.
 5. The actual notification ID is reported to
    `POST /api/v1/plans/{id}/actions/{action_id}/result` with
    `operation: "notification_scheduled"`.
-6. Calendar and WhatsApp actions are left `awaiting_device_execution`.
+6. Calendar actions are handled by the calendar scheduler; WhatsApp actions are
+   left `awaiting_device_execution`.
 
 ### Idempotency
 
@@ -374,6 +380,73 @@ the same request body.
 The web build resolves `reminderScheduler.web.ts`, which never imports or calls
 native notification APIs. It returns an explicit unsupported result, and the UI
 leaves reminders `awaiting_device_execution`.
+
+## Calendar event execution
+
+`mobile/src/services/calendarScheduler.ts` (native), `calendarTypes.ts` (shared)
+and `calendarScheduler.web.ts` (web stub) implement Android calendar events.
+
+### Android flow
+
+1. The user presses **Execute approved actions** on a plan containing calendar events.
+2. `ensureCalendarPermissions()` requests `READ_CALENDAR` and `WRITE_CALENDAR`
+   permissions only at execution time.
+3. For each `calendar_event` action, `scheduleCalendarEvent()`:
+   - validates `title`, `date`, `time` and `timezone`;
+   - converts wall-clock date/time to absolute UTC `startDate` (+05:30 for Asia/Kolkata);
+   - computes `endDate` using a default 60-minute duration with automatic date rollover;
+   - rejects past times;
+   - selects the best writable device calendar;
+   - checks for an existing event with persistent marker `EldenOS action ID: <uuid>`;
+   - creates the event with title, dates, timezone, notes marker, and optional location;
+   - stores the action-ID-to-event-ID mapping in AsyncStorage.
+4. The actual event ID and calendar title are reported to
+   `POST /api/v1/plans/{id}/actions/{action_id}/result` with
+   `operation: "calendar_event_created"`.
+
+### Calendar selection strategy
+
+`selectWritableCalendar()` retrieves available device calendars and selects the
+most appropriate writable one:
+1. Filters for calendars where `allowsModifications === true` and access level is not read-only.
+2. Prefers a primary and synced calendar (`isPrimary && isSynced`).
+3. Prefers a primary calendar (`isPrimary`).
+4. Prefers a synced calendar (`isSynced`).
+5. Falls back to the first writable calendar.
+6. If no writable calendar exists, returns a clear error rather than silently creating one.
+
+Does not require Google Calendar specifically and supports other writable Android
+calendar providers where the Expo API allows it.
+
+### Idempotency and duplicate prevention
+
+- The persistent marker `EldenOS action ID: <action-uuid>` is stored in the event's `notes`.
+- `findExistingCalendarEvent()` checks AsyncStorage for a stored event ID and verifies
+  that the event still exists on the device.
+- If the AsyncStorage mapping is missing or stale, it searches events around the target
+  date (-24h to +24h) for the action marker in notes.
+- If an existing event is found, it is reused and reported rather than duplicated.
+- If the stored event was deleted from the device, the stale mapping is removed and a
+  new event is created.
+
+### Default duration and date rollover
+
+- Prototype default duration is 60 minutes (`DEFAULT_CALENDAR_EVENT_DURATION_MINUTES = 60`).
+- Mathematical date rollover is guaranteed by UTC epoch offset calculation (e.g. 23:30 start
+  advances to 00:30 next day).
+
+### Web fallback
+
+- `calendarScheduler.web.ts` never calls native calendar APIs and returns an explicit
+  `unsupported_platform` status.
+- Calendar actions remain `awaiting_device_execution` on web.
+- `getWebCalendarDraftUrl()` optionally creates a Google Calendar template link for
+  browser users to view a draft externally, but this is never treated as executed.
+
+### Development build requirement (EAS)
+
+Expo Calendar is not bundled in standard Expo Go for SDK 58. It requires an EAS
+development build (`mobile/eas.json` development profile) with native calendar modules.
 
 ## Reproducible Linux builds
 

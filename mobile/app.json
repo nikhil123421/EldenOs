@@ -14,6 +14,13 @@
           "color": "#1D4ED8",
           "defaultChannel": "reminders"
         }
+      ],
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "EldenOS needs calendar access to add your appointment to your phone's calendar.",
+          "remindersPermission": false
+        }
       ]
     ],
     "ios": {
@@ -21,7 +28,12 @@
     },
     "android": {
       "package": "com.eldenos.app",
-      "permissions": ["POST_NOTIFICATIONS", "SCHEDULE_EXACT_ALARM"],
+      "permissions": [
+        "POST_NOTIFICATIONS",
+        "SCHEDULE_EXACT_ALARM",
+        "READ_CALENDAR",
+        "WRITE_CALENDAR"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

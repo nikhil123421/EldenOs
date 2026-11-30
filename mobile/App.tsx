@@ -92,6 +92,10 @@ export default function App() {
     (action) =>
       action.action_type === "reminder" && action.status === "succeeded"
   );
+  const createdCalendars = executionActions.filter(
+    (action) =>
+      action.action_type === "calendar_event" && action.status === "succeeded"
+  );
   const pendingActions = executionActions.filter(
     (action) => action.status === "awaiting_device_execution"
   );
@@ -104,6 +108,11 @@ export default function App() {
           ? scheduledReminders.length === 1
             ? "Reminder scheduled."
             : `${scheduledReminders.length} reminders scheduled.`
+          : null,
+        createdCalendars.length > 0
+          ? createdCalendars.length === 1
+            ? "Calendar event created."
+            : `${createdCalendars.length} calendar events created.`
           : null,
         pendingActions.length > 0
           ? `${pendingActions.length} ${
@@ -280,8 +289,8 @@ export default function App() {
 
                     <Text style={styles.successNote}>
                       {flow.executionResult
-                        ? scheduledReminders.length > 0
-                          ? "Reminders are scheduled on this device. Calendar and WhatsApp actions are not executed yet."
+                        ? scheduledReminders.length > 0 || createdCalendars.length > 0
+                          ? "Reminders and calendar events are scheduled on this device. WhatsApp actions are not executed yet."
                           : "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
                         : "Nothing has been sent or scheduled yet. This milestone records your approval only."}
                     </Text>
@@ -342,8 +351,8 @@ export default function App() {
 
             <Text style={styles.footer}>
               EldenOS prepares and confirms plans. On Android, reminders are
-              scheduled as local notifications. Calendar events and WhatsApp
-              messages are not executed yet.
+              scheduled as local notifications and calendar events are created
+              in your device calendar. WhatsApp messages are not executed yet.
             </Text>
           </View>
         </ScrollView>

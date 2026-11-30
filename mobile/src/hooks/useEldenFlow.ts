@@ -15,11 +15,18 @@ import {
   type PlanDraft,
   type PlanExecutionResponse,
 } from "../api/client";
-import { executeReminderActions } from "../services/executionOrchestrator";
+import {
+  executePlanActions,
+  executeReminderActions,
+} from "../services/executionOrchestrator";
 import {
   ensureReminderPermissions,
   scheduleReminder,
 } from "../services/reminderScheduler";
+import {
+  ensureCalendarPermissions,
+  scheduleCalendarEvent,
+} from "../services/calendarScheduler";
 
 export const SAMPLE_INSTRUCTION =
   "Remind me to take my medicine tomorrow at 8 AM, add my doctor's appointment tomorrow at 10 AM to my calendar, and prepare a WhatsApp message for Rahul saying I will meet him after the appointment.";
@@ -187,18 +194,21 @@ export function useEldenFlow() {
       const reminderActions = confirmationResult.plan.actions.filter(
         (action) => action.action_type === "reminder"
       );
+      const calendarActions = confirmationResult.plan.actions.filter(
+        (action) => action.action_type === "calendar_event"
+      );
 
       let exactAlarm = false;
       let notice: string | null = null;
 
       if (reminderActions.length > 0 && Platform.OS !== "web") {
         const permission = await ensureReminderPermissions();
-        if (!permission.granted) {
+        if (!permission.granted && calendarActions.length === 0) {
           setExecutionError(permission.message);
           return;
         }
         exactAlarm = permission.exactAlarm;
-        if (!exactAlarm) {
+        if (!exactAlarm && permission.granted) {
           notice =
             "Android may deliver this reminder approximately because exact-alarm permission is unavailable.";
         }
@@ -209,13 +219,14 @@ export function useEldenFlow() {
       if (Platform.OS === "web") {
         setExecutionResult(latest);
         setExecutionNotice(
-          "Reminders can only be scheduled in the Android app. This browser cannot schedule device notifications."
+          "Reminders and calendar events can only be scheduled in the Android app. This browser cannot access device notifications or calendars."
         );
         return;
       }
 
-      const outcome = await executeReminderActions(latest.actions, {
-        schedule: (action) => scheduleReminder(action, exactAlarm),
+      const outcome = await executePlanActions(latest.actions, {
+        scheduleReminder: (action) => scheduleReminder(action, exactAlarm),
+        scheduleCalendar: (action) => scheduleCalendarEvent(action),
         report: (actionId, payload) =>
           recordActionResult(persistedPlanId, actionId, payload),
       });
@@ -229,15 +240,38 @@ export function useEldenFlow() {
         setExecutionError(outcome.reportError);
       }
 
-      if (outcome.scheduled > 0 || outcome.failed > 0) {
-        const schedulingNote =
-          outcome.failed > 0
-            ? "Some reminders could not be scheduled. Review the action cards."
-            : "Reminder scheduling finished. Calendar and WhatsApp actions remain awaiting their integrations.";
-        notice = notice ? `${notice} ${schedulingNote}` : schedulingNote;
+      const notes: string[] = [];
+      if (notice) {
+        notes.push(notice);
+      }
+      if (outcome.scheduledReminders > 0) {
+        notes.push(
+          outcome.scheduledReminders === 1
+            ? "Reminder scheduled."
+            : `${outcome.scheduledReminders} reminders scheduled.`
+        );
+      }
+      if (outcome.scheduledCalendars > 0) {
+        notes.push(
+          outcome.scheduledCalendars === 1
+            ? "Calendar event created."
+            : `${outcome.scheduledCalendars} calendar events created.`
+        );
+      }
+      if (outcome.failedReminders > 0 || outcome.failedCalendars > 0) {
+        notes.push(
+          "Some actions could not be completed on your device. Review the action cards."
+        );
+      } else if (
+        outcome.scheduledReminders > 0 ||
+        outcome.scheduledCalendars > 0
+      ) {
+        notes.push(
+          "WhatsApp actions remain awaiting their integrations."
+        );
       }
 
-      setExecutionNotice(notice);
+      setExecutionNotice(notes.length > 0 ? notes.join(" ") : null);
     } catch (error) {
       setExecutionError(friendlyError(error));
     } finally {
