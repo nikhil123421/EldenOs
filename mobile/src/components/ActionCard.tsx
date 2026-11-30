@@ -184,6 +184,24 @@ export function ActionCard({ action, index, status }: Props) {
       color: "#065F46",
       background: "#ECFDF5",
     };
+  } else if (
+    action.action_type === "whatsapp_message" &&
+    status === "succeeded"
+  ) {
+    statusInfo = {
+      label: "WhatsApp composer opened",
+      color: "#5B21B6",
+      background: "#EDE9FE",
+    };
+  } else if (
+    action.action_type === "whatsapp_message" &&
+    status === "approved"
+  ) {
+    statusInfo = {
+      label: "Ready to prepare message",
+      color: "#5B21B6",
+      background: "#EDE9FE",
+    };
   }
 
   const accessibilityLabel = [

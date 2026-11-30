@@ -11,22 +11,29 @@ import {
   isApiConfigured,
   parseInstruction,
   recordActionResult,
+  type ActionRecord,
+  type ActionResultRequest,
   type PlanConfirmResponse,
   type PlanDraft,
   type PlanExecutionResponse,
 } from "../api/client";
 import {
   executePlanActions,
-  executeReminderActions,
+  executeWhatsAppActions,
 } from "../services/executionOrchestrator";
 import {
   ensureReminderPermissions,
   scheduleReminder,
 } from "../services/reminderScheduler";
+import { scheduleCalendarEvent } from "../services/calendarScheduler";
+import { pickWhatsAppContact } from "../services/whatsappContactResolver";
+import { openWhatsAppComposer } from "../services/whatsappService";
 import {
-  ensureCalendarPermissions,
-  scheduleCalendarEvent,
-} from "../services/calendarScheduler";
+  isRecipientNameMismatch,
+  normalizePhoneNumber,
+  parseWhatsAppPayload,
+  type WhatsAppPhone,
+} from "../services/whatsappTypes";
 
 export const SAMPLE_INSTRUCTION =
   "Remind me to take my medicine tomorrow at 8 AM, add my doctor's appointment tomorrow at 10 AM to my calendar, and prepare a WhatsApp message for Rahul saying I will meet him after the appointment.";
@@ -37,6 +44,19 @@ export type ConnectionState =
   | { kind: "degraded" }
   | { kind: "error"; message: string }
   | { kind: "unconfigured" };
+
+export type WhatsAppSelection = {
+  actionId: string;
+  requestedName: string;
+  contactName: string;
+  phones: WhatsAppPhone[];
+  selectedPhone: string | null;
+  countryCode: string;
+  normalizedPhone: string | null;
+  needsCountryCodeConfirmation: boolean;
+  nameConfirmed: boolean;
+  message: string;
+};
 
 function friendlyError(error: unknown): string {
   if (error instanceof ApiConfigError || error instanceof ApiError) {
@@ -65,6 +85,20 @@ export function useEldenFlow() {
   const [connection, setConnection] = useState<ConnectionState>({
     kind: "checking",
   });
+  const [whatsappSelection, setWhatsappSelection] =
+    useState<WhatsAppSelection | null>(null);
+  const [whatsappError, setWhatsappError] = useState<string | null>(null);
+  const [whatsappErrorActionId, setWhatsappErrorActionId] = useState<
+    string | null
+  >(null);
+  const [isPreparingWhatsApp, setIsPreparingWhatsApp] = useState(false);
+  const [whatsappOpenedActionId, setWhatsappOpenedActionId] = useState<
+    string | null
+  >(null);
+  const [whatsappPendingReport, setWhatsappPendingReport] = useState<{
+    actionId: string;
+    payload: ActionResultRequest;
+  } | null>(null);
   const parsingRef = useRef(false);
   const confirmingRef = useRef(false);
   const executingRef = useRef(false);
@@ -112,6 +146,11 @@ export function useEldenFlow() {
     setExecutionResult(null);
     setExecutionError(null);
     setExecutionNotice(null);
+    setWhatsappSelection(null);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+    setWhatsappOpenedActionId(null);
+    setWhatsappPendingReport(null);
     setPersistedPlanId(null);
 
     try {
@@ -141,6 +180,11 @@ export function useEldenFlow() {
     setExecutionResult(null);
     setExecutionError(null);
     setExecutionNotice(null);
+    setWhatsappSelection(null);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+    setWhatsappOpenedActionId(null);
+    setWhatsappPendingReport(null);
 
     let planId = persistedPlanId;
 
@@ -196,6 +240,9 @@ export function useEldenFlow() {
       );
       const calendarActions = confirmationResult.plan.actions.filter(
         (action) => action.action_type === "calendar_event"
+      );
+      const whatsappActions = confirmationResult.plan.actions.filter(
+        (action) => action.action_type === "whatsapp_message"
       );
 
       let exactAlarm = false;
@@ -262,12 +309,10 @@ export function useEldenFlow() {
         notes.push(
           "Some actions could not be completed on your device. Review the action cards."
         );
-      } else if (
-        outcome.scheduledReminders > 0 ||
-        outcome.scheduledCalendars > 0
-      ) {
+      }
+      if (whatsappActions.length > 0) {
         notes.push(
-          "WhatsApp actions remain awaiting their integrations."
+          "Review the WhatsApp message below and choose a recipient."
         );
       }
 
@@ -280,6 +325,362 @@ export function useEldenFlow() {
     }
   }, [persistedPlanId, confirmationResult]);
 
+  const chooseWhatsAppRecipient = useCallback(async (action: ActionRecord) => {
+    const payload = parseWhatsAppPayload(action);
+    if (!payload) {
+      setWhatsappError(
+        "This WhatsApp action is missing its recipient or message."
+      );
+      setWhatsappErrorActionId(action.id);
+      return;
+    }
+
+    setIsPreparingWhatsApp(true);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+
+    try {
+      const result = await pickWhatsAppContact();
+
+      if (result.status === "cancelled") {
+        setWhatsappError("Recipient selection cancelled. You can try again.");
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      if (result.status === "unsupported") {
+        setWhatsappError(
+          "Contact selection is only available in the Android app. You can open WhatsApp without a contact."
+        );
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      if (result.status === "permission_denied") {
+        setWhatsappError(result.message);
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      if (result.status === "no_phone") {
+        setWhatsappSelection({
+          actionId: action.id,
+          requestedName: payload.recipientName,
+          contactName: result.name,
+          phones: [],
+          selectedPhone: null,
+          countryCode: "+91",
+          normalizedPhone: null,
+          needsCountryCodeConfirmation: false,
+          nameConfirmed: false,
+          message: payload.messageBody,
+        });
+        setWhatsappError(
+          "This contact has no phone number. You can open WhatsApp and choose a recipient there."
+        );
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      const firstPhone =
+        result.phones.length === 1 ? result.phones[0].number : null;
+      const normalized = firstPhone
+        ? normalizePhoneNumber(firstPhone)
+        : null;
+
+      setWhatsappSelection({
+        actionId: action.id,
+        requestedName: payload.recipientName,
+        contactName: result.name,
+        phones: result.phones,
+        selectedPhone: firstPhone,
+        countryCode:
+          normalized?.ok && normalized.needsCountryCodeConfirmation
+            ? "+91"
+            : "",
+        normalizedPhone: normalized?.ok ? normalized.e164 : null,
+        needsCountryCodeConfirmation: normalized?.ok
+          ? normalized.needsCountryCodeConfirmation
+          : false,
+        nameConfirmed: false,
+        message: payload.messageBody,
+      });
+
+      if (normalized && !normalized.ok) {
+        setWhatsappError(normalized.message);
+        setWhatsappErrorActionId(action.id);
+      }
+    } catch {
+      setWhatsappError("Could not open the contact picker. Please try again.");
+      setWhatsappErrorActionId(action.id);
+    } finally {
+      setIsPreparingWhatsApp(false);
+    }
+  }, []);
+
+  const selectWhatsAppPhone = useCallback(
+    (phone: string) => {
+      const current = whatsappSelection;
+      if (!current) {
+        return;
+      }
+
+      const normalized = normalizePhoneNumber(
+        phone,
+        current.countryCode || "+91"
+      );
+
+      setWhatsappSelection({
+        ...current,
+        selectedPhone: phone,
+        countryCode:
+          normalized.ok && normalized.needsCountryCodeConfirmation
+            ? current.countryCode || "+91"
+            : "",
+        normalizedPhone: normalized.ok ? normalized.e164 : null,
+        needsCountryCodeConfirmation: normalized.ok
+          ? normalized.needsCountryCodeConfirmation
+          : false,
+      });
+      setWhatsappError(normalized.ok ? null : normalized.message);
+      setWhatsappErrorActionId(normalized.ok ? null : current.actionId);
+    },
+    [whatsappSelection]
+  );
+
+  const setWhatsAppCountryCode = useCallback(
+    (code: string) => {
+      const current = whatsappSelection;
+      if (!current || !current.selectedPhone) {
+        return;
+      }
+
+      const normalized = normalizePhoneNumber(
+        current.selectedPhone,
+        code || "+91"
+      );
+
+      setWhatsappSelection({
+        ...current,
+        countryCode: code,
+        normalizedPhone: normalized.ok ? normalized.e164 : null,
+        needsCountryCodeConfirmation: normalized.ok
+          ? normalized.needsCountryCodeConfirmation
+          : false,
+      });
+      setWhatsappError(normalized.ok ? null : normalized.message);
+      setWhatsappErrorActionId(normalized.ok ? null : current.actionId);
+    },
+    [whatsappSelection]
+  );
+
+  const confirmWhatsAppName = useCallback(() => {
+    setWhatsappSelection((current) =>
+      current ? { ...current, nameConfirmed: true } : current
+    );
+  }, []);
+
+  const openWhatsApp = useCallback(
+    async (action: ActionRecord) => {
+      const current = whatsappSelection;
+      if (!current || current.actionId !== action.id || !persistedPlanId) {
+        return;
+      }
+
+      if (!current.normalizedPhone) {
+        setWhatsappError("Choose a valid phone number first.");
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      if (
+        isRecipientNameMismatch(current.requestedName, current.contactName) &&
+        !current.nameConfirmed
+      ) {
+        setWhatsappError("Please confirm that this is the right person.");
+        setWhatsappErrorActionId(action.id);
+        return;
+      }
+
+      setIsPreparingWhatsApp(true);
+      setWhatsappError(null);
+      setWhatsappErrorActionId(null);
+
+      try {
+        const outcome = await executeWhatsAppActions([action], {
+          platform: Platform.OS === "web" ? "web" : "android",
+          prepare: async () => {
+            const openResult = await openWhatsAppComposer({
+              phone: current.normalizedPhone,
+              message: current.message,
+            });
+            if (!openResult.opened) {
+              return { status: "failed", message: openResult.message };
+            }
+            return {
+              status: "opened",
+              recipientSelection: "confirmed",
+              url: openResult.url,
+            };
+          },
+          report: (actionId, payload) =>
+            recordActionResult(persistedPlanId, actionId, payload),
+        });
+
+        if (outcome.latest) {
+          setExecutionResult(outcome.latest);
+        }
+
+        if (outcome.reportError) {
+          setWhatsappPendingReport({
+            actionId: action.id,
+            payload: {
+              status: "succeeded",
+              result: {
+                platform: Platform.OS === "web" ? "web" : "android",
+                operation: "whatsapp_composer_opened",
+                recipient_selection: "confirmed",
+                send_method: "click_to_chat",
+              },
+            },
+          });
+          setWhatsappError(outcome.reportError);
+          setWhatsappErrorActionId(action.id);
+        } else if (outcome.opened > 0) {
+          setWhatsappOpenedActionId(action.id);
+          setWhatsappSelection(null);
+        } else if (outcome.failed > 0) {
+          setWhatsappError(
+            "WhatsApp could not be opened. Check that it is installed or try opening the link in your browser."
+          );
+          setWhatsappErrorActionId(action.id);
+        }
+      } catch {
+        setWhatsappError(
+          "WhatsApp could not be opened. Check that it is installed or try opening the link in your browser."
+        );
+        setWhatsappErrorActionId(action.id);
+      } finally {
+        setIsPreparingWhatsApp(false);
+      }
+    },
+    [whatsappSelection, persistedPlanId]
+  );
+
+  const openWhatsAppManual = useCallback(
+    async (action: ActionRecord) => {
+      const payload = parseWhatsAppPayload(action);
+      if (!payload || !persistedPlanId) {
+        return;
+      }
+
+      setIsPreparingWhatsApp(true);
+      setWhatsappError(null);
+      setWhatsappErrorActionId(null);
+
+      try {
+        const outcome = await executeWhatsAppActions([action], {
+          platform: Platform.OS === "web" ? "web" : "android",
+          prepare: async () => {
+            const openResult = await openWhatsAppComposer({
+              phone: null,
+              message: payload.messageBody,
+            });
+            if (!openResult.opened) {
+              return { status: "failed", message: openResult.message };
+            }
+            return {
+              status: "opened",
+              recipientSelection: "manual_in_whatsapp",
+              url: openResult.url,
+            };
+          },
+          report: (actionId, payload) =>
+            recordActionResult(persistedPlanId, actionId, payload),
+        });
+
+        if (outcome.latest) {
+          setExecutionResult(outcome.latest);
+        }
+
+        if (outcome.reportError) {
+          setWhatsappPendingReport({
+            actionId: action.id,
+            payload: {
+              status: "succeeded",
+              result: {
+                platform: Platform.OS === "web" ? "web" : "android",
+                operation: "whatsapp_composer_opened",
+                recipient_selection: "manual_in_whatsapp",
+                send_method: "click_to_chat",
+              },
+            },
+          });
+          setWhatsappError(outcome.reportError);
+          setWhatsappErrorActionId(action.id);
+        } else if (outcome.opened > 0) {
+          setWhatsappOpenedActionId(action.id);
+          setWhatsappSelection(null);
+        } else if (outcome.failed > 0) {
+          setWhatsappError(
+            "WhatsApp could not be opened. Check that it is installed or try opening the link in your browser."
+          );
+          setWhatsappErrorActionId(action.id);
+        }
+      } catch {
+        setWhatsappError(
+          "WhatsApp could not be opened. Check that it is installed or try opening the link in your browser."
+        );
+        setWhatsappErrorActionId(action.id);
+      } finally {
+        setIsPreparingWhatsApp(false);
+      }
+    },
+    [persistedPlanId]
+  );
+
+  const retryWhatsAppReport = useCallback(
+    async (action: ActionRecord) => {
+      if (
+        !whatsappPendingReport ||
+        whatsappPendingReport.actionId !== action.id ||
+        !persistedPlanId
+      ) {
+        return;
+      }
+
+      setIsPreparingWhatsApp(true);
+      setWhatsappError(null);
+
+      try {
+        const latest = await recordActionResult(
+          persistedPlanId,
+          action.id,
+          whatsappPendingReport.payload
+        );
+        setExecutionResult(latest);
+        setWhatsappPendingReport(null);
+        setWhatsappOpenedActionId(action.id);
+        setWhatsappError(null);
+        setWhatsappErrorActionId(null);
+      } catch {
+        setWhatsappError(
+          "EldenOS still could not record the WhatsApp result. Please retry."
+        );
+        setWhatsappErrorActionId(action.id);
+      } finally {
+        setIsPreparingWhatsApp(false);
+      }
+    },
+    [whatsappPendingReport, persistedPlanId]
+  );
+
+  const cancelWhatsAppSelection = useCallback(() => {
+    setWhatsappSelection(null);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+  }, []);
+
   const reset = useCallback(() => {
     setInputText("");
     setDraftPlan(null);
@@ -288,6 +689,11 @@ export function useEldenFlow() {
     setExecutionResult(null);
     setExecutionError(null);
     setExecutionNotice(null);
+    setWhatsappSelection(null);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+    setWhatsappOpenedActionId(null);
+    setWhatsappPendingReport(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -300,6 +706,11 @@ export function useEldenFlow() {
     setExecutionResult(null);
     setExecutionError(null);
     setExecutionNotice(null);
+    setWhatsappSelection(null);
+    setWhatsappError(null);
+    setWhatsappErrorActionId(null);
+    setWhatsappOpenedActionId(null);
+    setWhatsappPendingReport(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -316,6 +727,11 @@ export function useEldenFlow() {
     isExecuting,
     executionError,
     executionNotice,
+    whatsappSelection,
+    whatsappError,
+    whatsappErrorActionId,
+    isPreparingWhatsApp,
+    whatsappOpenedActionId,
     errorMessage,
     confirmationError,
     connection,
@@ -324,6 +740,14 @@ export function useEldenFlow() {
     parse,
     confirm,
     execute,
+    chooseWhatsAppRecipient,
+    selectWhatsAppPhone,
+    setWhatsAppCountryCode,
+    confirmWhatsAppName,
+    openWhatsApp,
+    openWhatsAppManual,
+    retryWhatsAppReport,
+    cancelWhatsAppSelection,
     reset,
     fillSample,
   };

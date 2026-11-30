@@ -111,9 +111,14 @@ docker compose up --build
    and calendar permissions, schedules real local notifications for reminders,
    and creates real calendar events in the device's writable calendar with Expo
    Calendar. Each operation reports the actual device identifier to FastAPI.
-   WhatsApp actions remain `awaiting_device_execution`. On the web build, device
-   APIs are not called; the UI leaves them pending and offers an external Google
-   Calendar draft link.
+9. For a WhatsApp action, review the message, press **Choose recipient**, pick a
+   contact in the Android contact picker, confirm the name and phone number, then
+   press **Open WhatsApp**. WhatsApp opens with the message prefilled; you press
+   Send yourself. EldenOS reports that the composer opened, not that a message
+   was sent.
+10. On the web build, device APIs are not called. Reminders and calendar events
+    stay pending with an external Google Calendar draft link, and WhatsApp opens
+    the generic `wa.me/?text=` link so you choose the recipient inside WhatsApp.
 
 If saving succeeds but confirmation fails, the screen keeps the saved plan ID
 and offers **Retry confirmation**. Retrying does not create a second plan.
@@ -261,6 +266,37 @@ SDK and JDK 17; this machine does not have that toolchain.
 - Development build requirement: Expo Calendar requires an EAS development build;
   it is not available in standard Expo Go for SDK 58.
 
+## WhatsApp message preparation
+
+EldenOS prepares a WhatsApp message and opens the composer. It never sends a
+message automatically and never claims delivery or read receipts.
+
+- **Contact picker:** the user presses **Choose recipient**, which opens the
+  Android system contact picker (`Contact.presentPicker()`). EldenOS reads only
+  the selected contact's full name and phone numbers. It never scans the full
+  address book.
+- **Permissions:** `READ_CONTACTS` is requested only when the user chooses a
+  recipient. `WRITE_CONTACTS` is explicitly blocked in `app.json`.
+- **Name check:** if the selected contact's name differs from the requested
+  recipient, the UI shows both names and requires explicit confirmation.
+- **Phone numbers:** numbers are normalized to international format. A 10-digit
+  Indian number suggests `+91`, but the country code is shown and must be
+  confirmed before opening WhatsApp. Multiple numbers are listed with their
+  labels so the user picks one.
+- **Link:** `https://wa.me/<digits>?text=<encoded-message>` for a confirmed
+  number, or `https://wa.me/?text=<encoded-message>` for manual recipient
+  selection. The message is URL-encoded once, preserving punctuation, newlines
+  and Hindi/Hinglish text.
+- **Result:** after `Linking.openURL()` resolves, EldenOS reports
+  `operation: "whatsapp_composer_opened"` with `recipient_selection` and
+  `send_method: "click_to_chat"`. It does not report that the message was sent.
+- **Privacy:** phone numbers and message bodies are never sent to FastAPI and
+  never stored in execution results.
+- **Cancellation:** dismissing the contact picker leaves the action
+  `awaiting_device_execution` and allows another attempt.
+- **Web:** the browser cannot access contacts. The UI offers the generic
+  WhatsApp link and records success only after the link-opening call resolves.
+
 ## Local backend development (optional)
 
 ```bash
@@ -348,16 +384,20 @@ EldenOS/
   are prevented on retries, with automatic recovery through notes action markers.
 - If no writable calendar is available, EldenOS clearly reports the limitation
   instead of silently failing or creating empty calendars.
-- The web build never calls native notification or calendar APIs and leaves actions
-  `awaiting_device_execution`, offering an external Google Calendar draft link for
-  convenience.
+- On Android, WhatsApp actions open the system contact picker, confirm the
+  recipient and phone number, and open the WhatsApp composer with the message
+  prefilled. The user presses Send manually.
+- WhatsApp results record only `whatsapp_composer_opened`; no phone number or
+  message body is sent to FastAPI.
+- The web build never calls native notification, calendar or contact APIs and
+  leaves device actions `awaiting_device_execution`, offering an external Google
+  Calendar draft link and the generic WhatsApp link.
 - `POST /api/v1/plans/{id}/actions/{action_id}/result` records a device success
   or failure and re-aggregates the plan.
 - The UI never claims that an action was executed; it shows
   `awaiting_device_execution` until a device result is reported.
 - An individual failure in one category (e.g. calendar permission denied) does not
   stop independent actions of another category (e.g. reminders) from completing.
-  `awaiting_device_execution` until a device result is reported.
 - The Android app is designed to show a clear configuration message when
   `EXPO_PUBLIC_API_URL` is missing (not yet verified on a physical device).
 - `POST /api/v1/parse` converts a natural-language instruction into a draft
@@ -591,10 +631,12 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 
 ## Not implemented yet
 
-- WhatsApp deep-link execution. Those actions remain `awaiting_device_execution`.
-- Physical Android verification of calendar and reminder delivery. The code is
-  implemented and unit-tested (71 passing frontend tests, 91 passing backend tests);
-  EAS is unauthenticated on this machine so no cloud development build was created.
+- Automatic WhatsApp sending, delivery receipts or read receipts. EldenOS only
+  opens the composer.
+- Physical Android verification of reminders, calendar events and WhatsApp
+  contact selection. The code is implemented and unit-tested (105 passing
+  frontend tests, 91 passing backend tests); EAS is unauthenticated on this
+  machine so no cloud development build was created.
 - LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
 - Physical-device verification of Wispr Flow dictation. The editable input is

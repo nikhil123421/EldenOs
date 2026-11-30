@@ -266,7 +266,7 @@ export async function executePlanActions(
         }
       }
     }
-    // whatsapp_message remains pending for the next milestone
+    // WhatsApp is handled interactively by the UI after the automatic actions.
   }
 
   return {
@@ -277,4 +277,97 @@ export async function executePlanActions(
     failedCalendars,
     reportError,
   };
+}
+
+export type WhatsAppPreparationResult =
+  | {
+      status: "opened";
+      recipientSelection: "confirmed" | "manual_in_whatsapp";
+      url: string;
+    }
+  | { status: "cancelled"; message: string }
+  | { status: "failed"; message: string };
+
+export type WhatsAppExecutionDeps = {
+  prepare: (action: ActionRecord) => Promise<WhatsAppPreparationResult>;
+  report: (
+    actionId: string,
+    payload: ActionResultRequest
+  ) => Promise<PlanExecutionResponse>;
+  platform?: "android" | "web";
+};
+
+export type WhatsAppExecutionOutcome = {
+  latest: PlanExecutionResponse | null;
+  opened: number;
+  failed: number;
+  cancelled: boolean;
+  reportError: string | null;
+};
+
+/**
+ * Executes WhatsApp actions sequentially. The caller's `prepare` function is
+ * responsible for the interactive contact selection and for opening the
+ * composer. A cancellation leaves the action pending and stops the loop.
+ */
+export async function executeWhatsAppActions(
+  actions: ActionRecord[],
+  deps: WhatsAppExecutionDeps
+): Promise<WhatsAppExecutionOutcome> {
+  let latest: PlanExecutionResponse | null = null;
+  let opened = 0;
+  let failed = 0;
+  let cancelled = false;
+  let reportError: string | null = null;
+  const platform = deps.platform ?? "android";
+
+  for (const action of actions) {
+    if (
+      action.action_type !== "whatsapp_message" ||
+      action.status !== "awaiting_device_execution"
+    ) {
+      continue;
+    }
+
+    const result = await deps.prepare(action);
+
+    if (result.status === "cancelled") {
+      cancelled = true;
+      break;
+    }
+
+    if (result.status === "failed") {
+      failed += 1;
+      try {
+        latest = await deps.report(action.id, {
+          status: "failed",
+          error_message: result.message,
+        });
+      } catch {
+        reportError =
+          "EldenOS could not record the WhatsApp failure. Please retry.";
+        break;
+      }
+      continue;
+    }
+
+    opened += 1;
+    try {
+      latest = await deps.report(action.id, {
+        status: "succeeded",
+        result: {
+          platform,
+          operation: "whatsapp_composer_opened",
+          recipient_selection: result.recipientSelection,
+          send_method: "click_to_chat",
+        },
+      });
+    } catch {
+      reportError =
+        "WhatsApp was opened, but EldenOS could not record it. Please retry to sync.";
+      break;
+    }
+  }
+
+  return { latest, opened, failed, cancelled, reportError };
 }

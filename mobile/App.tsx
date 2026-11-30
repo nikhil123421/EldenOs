@@ -17,6 +17,7 @@ import { ActionCard } from "./src/components/ActionCard";
 import { ClarificationPanel } from "./src/components/ClarificationPanel";
 import { PrimaryButton } from "./src/components/PrimaryButton";
 import { StatusBanner } from "./src/components/StatusBanner";
+import { WhatsAppPanel } from "./src/components/WhatsAppPanel";
 import {
   type ConnectionState,
   useEldenFlow,
@@ -96,6 +97,10 @@ export default function App() {
     (action) =>
       action.action_type === "calendar_event" && action.status === "succeeded"
   );
+  const openedWhatsApp = executionActions.filter(
+    (action) =>
+      action.action_type === "whatsapp_message" && action.status === "succeeded"
+  );
   const pendingActions = executionActions.filter(
     (action) => action.status === "awaiting_device_execution"
   );
@@ -113,6 +118,11 @@ export default function App() {
           ? createdCalendars.length === 1
             ? "Calendar event created."
             : `${createdCalendars.length} calendar events created.`
+          : null,
+        openedWhatsApp.length > 0
+          ? openedWhatsApp.length === 1
+            ? "WhatsApp message ready."
+            : `${openedWhatsApp.length} WhatsApp messages ready.`
           : null,
         pendingActions.length > 0
           ? `${pendingActions.length} ${
@@ -289,9 +299,12 @@ export default function App() {
 
                     <Text style={styles.successNote}>
                       {flow.executionResult
-                        ? scheduledReminders.length > 0 || createdCalendars.length > 0
-                          ? "Reminders and calendar events are scheduled on this device. WhatsApp actions are not executed yet."
-                          : "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
+                        ? openedWhatsApp.length > 0
+                          ? "WhatsApp messages are ready in the composer. Press Send in WhatsApp to send them."
+                          : scheduledReminders.length > 0 ||
+                              createdCalendars.length > 0
+                            ? "Reminders and calendar events are scheduled on this device. WhatsApp actions are not executed yet."
+                            : "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
                         : "Nothing has been sent or scheduled yet. This milestone records your approval only."}
                     </Text>
 
@@ -330,12 +343,50 @@ export default function App() {
                         ? flow.executionResult.actions
                         : flow.confirmationResult.plan.actions
                       ).map((action, index) => (
-                        <ActionCard
-                          key={action.id}
-                          action={action}
-                          index={index}
-                          status={action.status}
-                        />
+                        <View key={action.id}>
+                          <ActionCard
+                            action={action}
+                            index={index}
+                            status={action.status}
+                          />
+                          {action.action_type === "whatsapp_message" &&
+                          (action.status === "awaiting_device_execution" ||
+                            (action.status === "succeeded" &&
+                              flow.whatsappOpenedActionId ===
+                                action.id)) ? (
+                            <WhatsAppPanel
+                              action={action}
+                              selection={
+                                flow.whatsappSelection?.actionId === action.id
+                                  ? flow.whatsappSelection
+                                  : null
+                              }
+                              error={
+                                flow.whatsappErrorActionId === action.id
+                                  ? flow.whatsappError
+                                  : null
+                              }
+                              isPreparing={flow.isPreparingWhatsApp}
+                              opened={
+                                flow.whatsappOpenedActionId === action.id
+                              }
+                              onChooseRecipient={() =>
+                                void flow.chooseWhatsAppRecipient(action)
+                              }
+                              onSelectPhone={flow.selectWhatsAppPhone}
+                              onCountryCodeChange={flow.setWhatsAppCountryCode}
+                              onConfirmName={flow.confirmWhatsAppName}
+                              onOpen={() => void flow.openWhatsApp(action)}
+                              onOpenManual={() =>
+                                void flow.openWhatsAppManual(action)
+                              }
+                              onCancel={flow.cancelWhatsAppSelection}
+                              onRetrySync={() =>
+                                void flow.retryWhatsAppReport(action)
+                              }
+                            />
+                          ) : null}
+                        </View>
                       ))}
                     </View>
 
@@ -350,9 +401,9 @@ export default function App() {
             ) : null}
 
             <Text style={styles.footer}>
-              EldenOS prepares and confirms plans. On Android, reminders are
-              scheduled as local notifications and calendar events are created
-              in your device calendar. WhatsApp messages are not executed yet.
+              EldenOS prepares and confirms plans. On Android, reminders and
+              calendar events are created on your device. WhatsApp messages open
+              in the composer for you to review and send manually.
             </Text>
           </View>
         </ScrollView>

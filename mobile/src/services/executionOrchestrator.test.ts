@@ -5,6 +5,7 @@ import {
   executeCalendarActions,
   executePlanActions,
   executeReminderActions,
+  executeWhatsAppActions,
 } from "./executionOrchestrator";
 
 function makeAction(overrides: Partial<ActionRecord> = {}): ActionRecord {
@@ -367,5 +368,138 @@ describe("executePlanActions (mixed plans and error isolation)", () => {
       "cal-1",
       expect.objectContaining({ status: "succeeded" })
     );
+  });
+});
+
+describe("executeWhatsAppActions", () => {
+  it("reports whatsapp_composer_opened after the composer opens", async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      status: "opened",
+      recipientSelection: "confirmed",
+      url: "https://wa.me/919876543210?text=Hello",
+    });
+    const report = vi.fn().mockResolvedValue(makePlanResponse());
+
+    const outcome = await executeWhatsAppActions(
+      [makeAction({ id: "wa-1", action_type: "whatsapp_message" })],
+      { prepare, report }
+    );
+
+    expect(outcome.opened).toBe(1);
+    expect(outcome.failed).toBe(0);
+    expect(outcome.cancelled).toBe(false);
+    expect(report).toHaveBeenCalledWith(
+      "wa-1",
+      expect.objectContaining({
+        status: "succeeded",
+        result: expect.objectContaining({
+          operation: "whatsapp_composer_opened",
+          recipient_selection: "confirmed",
+          send_method: "click_to_chat",
+        }),
+      })
+    );
+  });
+
+  it("reports a failed result when the composer cannot open", async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      status: "failed",
+      message: "WhatsApp could not be opened.",
+    });
+    const report = vi.fn().mockResolvedValue(makePlanResponse());
+
+    const outcome = await executeWhatsAppActions(
+      [makeAction({ id: "wa-1", action_type: "whatsapp_message" })],
+      { prepare, report }
+    );
+
+    expect(outcome.failed).toBe(1);
+    expect(report).toHaveBeenCalledWith(
+      "wa-1",
+      expect.objectContaining({
+        status: "failed",
+        error_message: "WhatsApp could not be opened.",
+      })
+    );
+  });
+
+  it("leaves the action pending when the user cancels", async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      status: "cancelled",
+      message: "Recipient selection cancelled.",
+    });
+    const report = vi.fn();
+
+    const outcome = await executeWhatsAppActions(
+      [makeAction({ id: "wa-1", action_type: "whatsapp_message" })],
+      { prepare, report }
+    );
+
+    expect(outcome.cancelled).toBe(true);
+    expect(outcome.opened).toBe(0);
+    expect(outcome.failed).toBe(0);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it("keeps the opened composer when reporting fails", async () => {
+    const prepare = vi.fn().mockResolvedValue({
+      status: "opened",
+      recipientSelection: "manual_in_whatsapp",
+      url: "https://wa.me/?text=Hello",
+    });
+    const report = vi.fn().mockRejectedValue(new Error("network"));
+
+    const outcome = await executeWhatsAppActions(
+      [makeAction({ id: "wa-1", action_type: "whatsapp_message" })],
+      { prepare, report }
+    );
+
+    expect(outcome.opened).toBe(1);
+    expect(outcome.reportError).toContain("could not record");
+  });
+
+  it("processes multiple WhatsApp actions sequentially", async () => {
+    const prepare = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "opened",
+        recipientSelection: "confirmed",
+        url: "https://wa.me/1?text=A",
+      })
+      .mockResolvedValueOnce({
+        status: "opened",
+        recipientSelection: "confirmed",
+        url: "https://wa.me/2?text=B",
+      });
+    const report = vi.fn().mockResolvedValue(makePlanResponse());
+
+    const outcome = await executeWhatsAppActions(
+      [
+        makeAction({ id: "wa-1", action_type: "whatsapp_message" }),
+        makeAction({ id: "wa-2", action_type: "whatsapp_message" }),
+      ],
+      { prepare, report }
+    );
+
+    expect(outcome.opened).toBe(2);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips reminder and calendar actions", async () => {
+    const prepare = vi.fn();
+    const report = vi.fn();
+
+    const outcome = await executeWhatsAppActions(
+      [
+        makeAction({ id: "rem-1", action_type: "reminder" }),
+        makeAction({ id: "cal-1", action_type: "calendar_event" }),
+      ],
+      { prepare, report }
+    );
+
+    expect(prepare).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(outcome.opened).toBe(0);
   });
 });

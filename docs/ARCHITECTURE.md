@@ -320,16 +320,28 @@ POST /api/v1/parse ──► draft (actions + clarifications)
                       │          reminder: succeeded
                       │          calendar: succeeded
                       │          WhatsApp: awaiting_device_execution
+                      │                  │  Choose recipient → Open WhatsApp
+                      │                  ▼
+                      │          whatsappContactResolver (expo-contacts)
+                      │          ├── Contact.presentPicker()
+                      │          ├── getFullName() + getPhones()
+                      │          ├── name + country-code confirmation
+                      │          └── whatsappService.openWhatsAppComposer()
+                      │                  │
+                      │                  ▼
+                      │          POST .../actions/{id}/result
+                      │          operation: whatsapp_composer_opened
                       └── failure ──► keep plan ID, offer Retry confirmation
 ```
 
 The client never marks an action `succeeded` without a real device result.
 Confirmation only records approval. On Android, the reminder and calendar
-schedulers perform actual device operations and report real IDs; WhatsApp
-remains pending. On web, no native device APIs are called. The web build calls
-the same relative `/api/...` paths as the direct backend API; Nginx proxies them
-unchanged, and the two paths return identical parser results for the same
-request body.
+schedulers perform actual device operations and report real IDs. WhatsApp is
+interactive: the user selects a contact, confirms the number, and opens the
+composer, and the backend records only that the composer opened. On web, no
+native device APIs are called. The web build calls the same relative `/api/...`
+paths as the direct backend API; Nginx proxies them unchanged, and the two paths
+return identical parser results for the same request body.
 
 ## Reminder execution
 
@@ -445,8 +457,54 @@ calendar providers where the Expo API allows it.
 
 ### Development build requirement (EAS)
 
-Expo Calendar is not bundled in standard Expo Go for SDK 58. It requires an EAS
-development build (`mobile/eas.json` development profile) with native calendar modules.
+Expo Calendar and Expo Contacts are not bundled in standard Expo Go for SDK 58.
+They require an EAS development build (`mobile/eas.json` development profile)
+with the native modules.
+
+## WhatsApp message preparation
+
+`mobile/src/services/whatsappContactResolver.ts` (native) and
+`whatsappContactResolver.web.ts` (web stub) handle recipient selection.
+`whatsappService.ts` builds and opens the Click to Chat link.
+
+### Android flow
+
+1. The user presses **Choose recipient** on a WhatsApp action.
+2. `pickWhatsAppContact()` requests `READ_CONTACTS` only at that moment, then
+   calls `Contact.presentPicker()`.
+3. Only the selected contact is read: `getFullName()` and `getPhones()`.
+4. The UI shows the requested recipient, the selected contact, the message, and
+   the available phone numbers with labels.
+5. If the selected name differs from the requested recipient, the user must
+   confirm the person explicitly.
+6. A 10-digit Indian number suggests `+91`; the country code is shown and must
+   be confirmed. Other lengths without a country code are rejected.
+7. `openWhatsAppComposer()` builds
+   `https://wa.me/<digits>?text=<encoded>` and calls `Linking.openURL()`.
+8. After the call resolves, `executeWhatsAppActions()` reports
+   `operation: "whatsapp_composer_opened"` with `recipient_selection` and
+   `send_method: "click_to_chat"`.
+
+### Semantics
+
+- `succeeded` means the composer opened, not that a message was sent.
+- The UI says "Message ready in WhatsApp. Please review and press Send."
+- No delivery or read receipts are claimed.
+- Cancelling the picker leaves the action pending and allows a retry.
+
+### Privacy
+
+- Contacts are never uploaded to FastAPI.
+- Phone numbers and message bodies are never included in execution results.
+- The full address book is never scanned or persisted.
+- `WRITE_CONTACTS` is blocked in `app.json`.
+
+### Web fallback
+
+- `whatsappContactResolver.web.ts` never imports `expo-contacts`.
+- The UI offers `https://wa.me/?text=<encoded>` so the user chooses the
+  recipient inside WhatsApp.
+- Success is recorded only after `Linking.openURL()` resolves.
 
 ## Reproducible Linux builds
 
@@ -467,7 +525,7 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Extension points for the next milestones
 
-- `mobile/src/services/calendarScheduler.ts` — Expo Calendar integration.
-- `mobile/src/services/whatsappLauncher.ts` — WhatsApp deep-link integration.
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
   deterministic fallback.
+- `mobile/src/services/` — additional device integrations, each with a web stub
+  and unit tests.

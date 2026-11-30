@@ -21,6 +21,12 @@
           "calendarPermission": "EldenOS needs calendar access to add your appointment to your phone's calendar.",
           "remindersPermission": false
         }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "EldenOS needs access to your contacts so you can choose who to message on WhatsApp."
+        }
       ]
     ],
     "ios": {
@@ -28,11 +34,13 @@
     },
     "android": {
       "package": "com.eldenos.app",
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
       "permissions": [
         "POST_NOTIFICATIONS",
         "SCHEDULE_EXACT_ALARM",
         "READ_CALENDAR",
-        "WRITE_CALENDAR"
+        "WRITE_CALENDAR",
+        "READ_CONTACTS"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
