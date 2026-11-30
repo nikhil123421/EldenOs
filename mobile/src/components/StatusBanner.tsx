@@ -9,28 +9,28 @@ const PALETTES: Record<
   { background: string; border: string; title: string; message: string }
 > = {
   info: {
-    background: "#EFF6FF",
-    border: "#BFDBFE",
-    title: "#1E3A8A",
-    message: "#1F2937",
+    background: "#EFEAFF",
+    border: "#D8CEFF",
+    title: "#231B4B",
+    message: "#14151A",
   },
   success: {
-    background: "#F0FDF4",
+    background: "#ECFDF3",
     border: "#BBF7D0",
-    title: "#166534",
-    message: "#1F2937",
+    title: "#14532D",
+    message: "#14151A",
   },
   warning: {
-    background: "#FFFBEB",
-    border: "#FDE68A",
-    title: "#92400E",
-    message: "#1F2937",
+    background: "#FFF6DC",
+    border: "#FDE9A8",
+    title: "#4A3800",
+    message: "#14151A",
   },
   error: {
-    background: "#FEF2F2",
+    background: "#FEECEC",
     border: "#FECACA",
     title: "#991B1B",
-    message: "#1F2937",
+    message: "#14151A",
   },
 };
 

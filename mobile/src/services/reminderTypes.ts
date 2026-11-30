@@ -117,3 +117,60 @@ export function computeReminderDate(
   const offsetMs = zone === "UTC" ? 0 : 5.5 * 60 * 60 * 1000;
   return { ok: true, date: new Date(utcMs - offsetMs) };
 }
+
+function formatIcsUtc(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}` +
+    `T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`
+  );
+}
+
+/**
+ * Build an RFC 5545 `.ics` file for a reminder so browser PWA users can
+ * optionally import it into their calendar/reminders app. Downloading this does
+ * not schedule a native alarm or mark the action as completed.
+ */
+export function buildReminderIcs(action: ActionRecord): string | null {
+  const payload = parseReminderPayload(action);
+  if (!payload) {
+    return null;
+  }
+
+  const computed = computeReminderDate(
+    payload.date,
+    payload.time,
+    payload.timezone
+  );
+  if (!computed.ok) {
+    return null;
+  }
+
+  const start = computed.date;
+  const end = new Date(start.getTime() + 15 * 60 * 1000);
+  const escapedSummary = payload.description
+    .replace(/\\/g, "\\\\")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,")
+    .replace(/\r?\n/g, "\\n");
+
+  return [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//EldenOS//PWA Reminder//EN",
+    "BEGIN:VEVENT",
+    `UID:eldenos-${action.id}@eldenos.local`,
+    `DTSTAMP:${formatIcsUtc(new Date())}`,
+    `DTSTART:${formatIcsUtc(start)}`,
+    `DTEND:${formatIcsUtc(end)}`,
+    `SUMMARY:${escapedSummary}`,
+    `DESCRIPTION:EldenOS reminder (action ID: ${action.id})`,
+    "BEGIN:VALARM",
+    "TRIGGER:-PT0M",
+    "ACTION:DISPLAY",
+    `DESCRIPTION:${escapedSummary}`,
+    "END:VALARM",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+}

@@ -94,38 +94,6 @@ export type ActionResultRequest = {
   error_message?: string | null;
 };
 
-export type TranscriptionLanguage = "auto" | "en" | "hi" | "en-hi";
-
-export type TranscriptionResponse = {
-  text: string;
-  detected_language: string | null;
-  request_id: string | null;
-};
-
-export type TranscriptionErrorCode =
-  | "wispr_not_configured"
-  | "wispr_auth_failed"
-  | "wispr_timeout"
-  | "wispr_upstream_error"
-  | "network"
-  | "invalid_response";
-
-export class TranscriptionError extends Error {
-  readonly code: TranscriptionErrorCode;
-  readonly status: number | null;
-
-  constructor(
-    message: string,
-    code: TranscriptionErrorCode,
-    status: number | null = null
-  ) {
-    super(message);
-    this.name = "TranscriptionError";
-    this.code = code;
-    this.status = status;
-  }
-}
-
 export class ApiConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -280,6 +248,13 @@ export async function parseInstruction(sourceText: string): Promise<PlanDraft> {
   });
 }
 
+export async function listPlans(limit = 50): Promise<PlanRecord[]> {
+  return request<PlanRecord[]>(
+    `/api/v1/plans?limit=${encodeURIComponent(String(limit))}`,
+    { method: "GET" }
+  );
+}
+
 export async function createPlan(draft: PlanDraft): Promise<PlanRecord> {
   return request<PlanRecord>("/api/v1/plans", {
     method: "POST",
@@ -318,137 +293,27 @@ export async function recordActionResult(
   );
 }
 
-/**
- * Send a base64 16 kHz mono WAV recording to the backend, which forwards it to
- * Wispr. The Wispr API key never reaches the browser.
- */
-export async function transcribeWithWispr(
-  audioBase64: string,
-  language: TranscriptionLanguage,
-  beforeText = ""
-): Promise<TranscriptionResponse> {
-  const baseUrl = getApiBaseUrl();
-  if (baseUrl === null) {
-    throw new TranscriptionError(
-      "The EldenOS service is not configured. Voice input needs the backend.",
-      "network"
-    );
-  }
+export async function updatePlanAction(
+  planId: string,
+  actionId: string,
+  updates: { title?: string; payload?: Record<string, unknown> }
+): Promise<PlanRecord> {
+  return request<PlanRecord>(
+    `/api/v1/plans/${encodeURIComponent(planId)}/actions/${encodeURIComponent(
+      actionId
+    )}`,
+    { method: "PATCH", body: JSON.stringify(updates) }
+  );
+}
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45_000);
-
-  try {
-    const response = await fetch(`${baseUrl}/api/v1/transcription/wispr`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        audio_base64: audioBase64,
-        language,
-        before_text: beforeText.slice(0, 2000),
-      }),
-      signal: controller.signal,
-    });
-
-    const text = await response.text();
-    let data: unknown = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-    }
-
-    if (!response.ok) {
-      const code =
-        data && typeof data === "object" && typeof (data as { code?: unknown }).code === "string"
-          ? ((data as { code: string }).code as TranscriptionErrorCode)
-          : null;
-      const detail =
-        data && typeof data === "object" && typeof (data as { detail?: unknown }).detail === "string"
-          ? (data as { detail: string }).detail
-          : null;
-
-      if (code === "wispr_not_configured") {
-        throw new TranscriptionError(
-          "Voice transcription is not set up on this server yet. You can still type your instruction.",
-          "wispr_not_configured",
-          response.status
-        );
-      }
-      if (code === "wispr_auth_failed") {
-        throw new TranscriptionError(
-          "The server could not authenticate with Wispr. Please try again later.",
-          "wispr_auth_failed",
-          response.status
-        );
-      }
-      if (code === "wispr_timeout") {
-        throw new TranscriptionError(
-          "Wispr took too long to respond. Please try again.",
-          "wispr_timeout",
-          response.status
-        );
-      }
-      if (code === "wispr_upstream_error") {
-        throw new TranscriptionError(
-          "Wispr could not transcribe the audio. Please try again.",
-          "wispr_upstream_error",
-          response.status
-        );
-      }
-      throw new TranscriptionError(
-        detail ?? "Voice transcription failed. Please try again.",
-        "invalid_response",
-        response.status
-      );
-    }
-
-    if (
-      !data ||
-      typeof data !== "object" ||
-      typeof (data as { text?: unknown }).text !== "string"
-    ) {
-      throw new TranscriptionError(
-        "The service returned an unexpected transcription.",
-        "invalid_response",
-        response.status
-      );
-    }
-
-    const body = data as {
-      text: string;
-      detected_language?: unknown;
-      request_id?: unknown;
-    };
-    return {
-      text: body.text,
-      detected_language:
-        typeof body.detected_language === "string"
-          ? body.detected_language
-          : null,
-      request_id:
-        typeof body.request_id === "string" ? body.request_id : null,
-    };
-  } catch (error) {
-    if (error instanceof TranscriptionError) {
-      throw error;
-    }
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new TranscriptionError(
-        "Voice transcription took too long. Please try again.",
-        "wispr_timeout"
-      );
-    }
-    throw new TranscriptionError(
-      "We could not reach the EldenOS service. Check your connection and try again.",
-      "network"
-    );
-  } finally {
-    clearTimeout(timeout);
-  }
+export async function deletePlanAction(
+  planId: string,
+  actionId: string
+): Promise<PlanRecord> {
+  return request<PlanRecord>(
+    `/api/v1/plans/${encodeURIComponent(planId)}/actions/${encodeURIComponent(
+      actionId
+    )}`,
+    { method: "DELETE" }
+  );
 }

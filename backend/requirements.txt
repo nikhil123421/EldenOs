@@ -5,3 +5,4 @@ psycopg2-binary==2.9.13
 pydantic-settings==2.16.3
 alembic==1.20.1
 httpx==0.28.1
+google-genai>=1.16.0,<2.0.0

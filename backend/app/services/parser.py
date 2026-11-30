@@ -559,6 +559,27 @@ def _remove_spans(text: str, spans: Iterable[str | None]) -> str:
     return re.sub(r"\s+", " ", result).strip()
 
 
+_RELATIVE_OFFSET_RE = re.compile(
+    r"\b(?:(?:in|after)\s+(\d{1,3})\s*(minutes?|mins?|hours?|hrs?)|(\d{1,3})\s*(minutes?|mins?|hours?|hrs?)\s*(?:baad|mein))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_relative_offset(
+    text: str, reference: datetime
+) -> tuple[date | None, str | None, str | None]:
+    match = _RELATIVE_OFFSET_RE.search(text)
+    if not match:
+        return None, None, None
+    amount = int(match.group(1) or match.group(3))
+    unit = (match.group(2) or match.group(4)).lower()
+    if amount <= 0:
+        return None, None, None
+    delta = timedelta(hours=amount) if unit.startswith("h") else timedelta(minutes=amount)
+    target = reference + delta
+    return target.date(), target.strftime("%H:%M"), match.group(0)
+
+
 def _clean_description(text: str) -> str:
     text = text.strip(" ,;.!?:-")
     text = re.sub(r"^(?:to|that|about)\s+", "", text, flags=re.IGNORECASE)
@@ -635,11 +656,20 @@ def _parse_reminder(
     reference: datetime,
 ) -> tuple[ActionCreate, list[str]]:
     working = _strip_reminder_cue(segment)
-    date_result = _extract_date(working, reference, future_context=True)
-    time_result = _extract_time(working)
+    rel_date, rel_time, rel_span = _extract_relative_offset(working, reference)
+    date_result = (
+        DateResult(value=rel_date, matched_text=rel_span)
+        if rel_date is not None
+        else _extract_date(working, reference, future_context=True)
+    )
+    time_result = (
+        TimeResult(value=rel_time, matched_text=rel_span)
+        if rel_time is not None
+        else _extract_time(working)
+    )
     working = _remove_spans(
         working,
-        [date_result.matched_text, time_result.matched_text],
+        [rel_span, date_result.matched_text, time_result.matched_text],
     )
     description = _clean_description(working)
 
@@ -748,12 +778,21 @@ def _parse_calendar(
     reference: datetime,
 ) -> tuple[ActionCreate, list[str]]:
     working = _strip_calendar_cue(segment)
-    date_result = _extract_date(working, reference, future_context=True)
-    time_result = _extract_time(working)
+    rel_date, rel_time, rel_span = _extract_relative_offset(working, reference)
+    date_result = (
+        DateResult(value=rel_date, matched_text=rel_span)
+        if rel_date is not None
+        else _extract_date(working, reference, future_context=True)
+    )
+    time_result = (
+        TimeResult(value=rel_time, matched_text=rel_span)
+        if rel_time is not None
+        else _extract_time(working)
+    )
     location = _extract_location(working)
     working = _remove_spans(
         working,
-        [date_result.matched_text, time_result.matched_text, location.matched_text],
+        [rel_span, date_result.matched_text, time_result.matched_text, location.matched_text],
     )
     title = _clean_title(working)
 

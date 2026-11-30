@@ -18,6 +18,8 @@ def test_safe_database_url_redacts_password() -> None:
 def test_defaults_do_not_require_api_keys() -> None:
     settings = Settings()
 
-    assert settings.llm_enabled is False
-    assert settings.openai_api_key == ""
+    assert settings.gemini_enabled is True
+    assert settings.gemini_api_key == ""
+    assert settings.gemini_model == "gemini-2.5-flash"
+    assert settings.gemini_configured is False
     assert settings.database_url.startswith("postgresql+psycopg2://")

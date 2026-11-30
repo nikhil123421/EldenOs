@@ -122,3 +122,33 @@ class PlanResponse(BaseModel):
 class PlanConfirmResponse(BaseModel):
     plan: PlanResponse
     message: str
+
+
+class ActionUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    payload: dict[str, Any] | None = None
+
+    @field_validator("title")
+    @classmethod
+    def update_title_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be blank")
+        return cleaned
+
+    @field_validator("payload")
+    @classmethod
+    def update_payload_is_json_object(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        try:
+            encoded = json.dumps(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("payload must be JSON-serializable") from exc
+        if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+            raise ValueError(f"payload must be at most {MAX_PAYLOAD_BYTES} bytes")
+        return value

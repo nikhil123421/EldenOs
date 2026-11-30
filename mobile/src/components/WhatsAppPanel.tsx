@@ -1,3 +1,5 @@
+import { Ionicons } from "@expo/vector-icons";
+import { useState } from "react";
 import {
   Platform,
   Pressable,
@@ -9,12 +11,13 @@ import {
 
 import type { ActionRecord } from "../api/client";
 import type { WhatsAppSelection } from "../hooks/useEldenFlow";
-import { colors, radius, spacing, typography } from "../theme";
 import {
   isRecipientNameMismatch,
   maskPhoneNumber,
+  normalizePhoneNumber,
   parseWhatsAppPayload,
 } from "../services/whatsappTypes";
+import { colors, radius, spacing, typography } from "../theme";
 import { PrimaryButton } from "./PrimaryButton";
 
 type Props = {
@@ -28,10 +31,15 @@ type Props = {
   onCountryCodeChange: (code: string) => void;
   onConfirmName: () => void;
   onOpen: () => void;
+  onOpenWithPhone: (phone: string, countryCode?: string) => void;
   onOpenManual: () => void;
   onCancel: () => void;
   onRetrySync: () => void;
 };
+
+const WEB_NO_OUTLINE = (
+  Platform.OS === "web" ? { outlineStyle: "none" } : {}
+) as Record<string, unknown>;
 
 export function WhatsAppPanel({
   action,
@@ -44,21 +52,17 @@ export function WhatsAppPanel({
   onCountryCodeChange,
   onConfirmName,
   onOpen,
+  onOpenWithPhone,
   onOpenManual,
   onCancel,
   onRetrySync,
 }: Props) {
   const payload = parseWhatsAppPayload(action);
+  const [webPhone, setWebPhone] = useState("");
+  const [copied, setCopied] = useState(false);
 
   if (!payload) {
-    return (
-      <View style={styles.panel}>
-        <Text style={styles.title}>Prepare WhatsApp message</Text>
-        <Text style={styles.errorText}>
-          This WhatsApp action is missing its recipient or message.
-        </Text>
-      </View>
-    );
+    return null;
   }
 
   const mismatch = selection
@@ -68,49 +72,83 @@ export function WhatsAppPanel({
       )
     : false;
   const normalized = selection?.normalizedPhone ?? null;
+  const webNormalized =
+    Platform.OS === "web" && webPhone.trim().length > 0
+      ? normalizePhoneNumber(webPhone, "+91")
+      : null;
+
+  const handleCopy = async () => {
+    try {
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(payload.messageBody);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2500);
+      }
+    } catch {
+      // Ignore clipboard failures.
+    }
+  };
+
+  if (opened) {
+    return (
+      <View style={styles.openedBar}>
+        <View style={styles.openedLeft}>
+          <Ionicons
+            name="checkmark-circle"
+            size={18}
+            color="#166534"
+            accessibilityElementsHidden
+          />
+          <Text style={styles.openedText}>
+            WhatsApp opened for {payload.recipientName} — press Send in chat.
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Copy WhatsApp message"
+          onPress={() => void handleCopy()}
+          style={styles.utilityChip}
+        >
+          <Ionicons
+            name={copied ? "checkmark-outline" : "copy-outline"}
+            size={15}
+            color={colors.text}
+          />
+          <Text style={styles.utilityChipText}>
+            {copied ? "Copied" : "Copy"}
+          </Text>
+        </Pressable>
+        {error ? (
+          <View style={styles.retryRow}>
+            <Text style={styles.errorText}>{error}</Text>
+            <PrimaryButton
+              label="Retry sync"
+              onPress={onRetrySync}
+              loading={isPreparing}
+              variant="secondary"
+            />
+          </View>
+        ) : null}
+      </View>
+    );
+  }
 
   return (
     <View style={styles.panel}>
-      <Text style={styles.eyebrow}>WhatsApp message</Text>
-      <Text style={styles.title}>Prepare WhatsApp message</Text>
-
-      <Text style={styles.label}>Requested recipient</Text>
-      <Text style={styles.value}>{payload.recipientName}</Text>
-
-      <Text style={styles.label}>Message</Text>
-      <Text style={styles.message}>{payload.messageBody}</Text>
-
-      {opened ? (
-        <View style={styles.successBox}>
-          <Text style={styles.successTitle}>Message ready in WhatsApp.</Text>
-          <Text style={styles.successText}>
-            Please review and press Send in WhatsApp.
-          </Text>
-          {error ? (
-            <>
-              <Text style={styles.errorText}>{error}</Text>
-              <View style={styles.actions}>
-                <PrimaryButton
-                  label="Retry sync"
-                  onPress={onRetrySync}
-                  loading={isPreparing}
-                  variant="secondary"
-                />
-              </View>
-            </>
-          ) : null}
-        </View>
-      ) : selection ? (
+      {selection ? (
         <>
           <Text style={styles.label}>Selected contact</Text>
           <Text style={styles.value}>{selection.contactName}</Text>
 
           {mismatch && !selection.nameConfirmed ? (
             <View style={styles.warningBox}>
-              <Text style={styles.warningTitle}>Please check the name</Text>
+              <Text style={styles.warningTitle}>Confirm recipient</Text>
               <Text style={styles.warningText}>
-                You selected {selection.contactName}, but the request says{" "}
-                {selection.requestedName}. Is this the right person?
+                Use {selection.contactName} for {selection.requestedName}?
               </Text>
               <View style={styles.actions}>
                 <PrimaryButton
@@ -124,7 +162,6 @@ export function WhatsAppPanel({
 
           {selection.phones.length > 1 ? (
             <View style={styles.phoneList}>
-              <Text style={styles.label}>Choose a phone number</Text>
               {selection.phones.map((phone) => {
                 const isSelected = selection.selectedPhone === phone.number;
                 return (
@@ -132,9 +169,6 @@ export function WhatsAppPanel({
                     key={phone.id ?? phone.number}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={`${phone.label ?? "Phone"} ${maskPhoneNumber(
-                      phone.number
-                    )}`}
                     onPress={() => onSelectPhone(phone.number)}
                     style={[
                       styles.phoneOption,
@@ -151,42 +185,19 @@ export function WhatsAppPanel({
                 );
               })}
             </View>
-          ) : selection.phones.length === 1 ? (
-            <View style={styles.phoneList}>
-              <Text style={styles.label}>Phone number</Text>
-              <Text style={styles.value}>
-                {maskPhoneNumber(selection.phones[0].number)}
-              </Text>
-            </View>
-          ) : (
-            <Text style={styles.warningText}>
-              This contact has no phone number.
-            </Text>
-          )}
-
-          {selection.needsCountryCodeConfirmation ? (
-            <View style={styles.countryBox}>
-              <Text style={styles.label}>Country code</Text>
-              <TextInput
-                style={styles.countryInput}
-                value={selection.countryCode}
-                onChangeText={onCountryCodeChange}
-                keyboardType="phone-pad"
-                maxLength={5}
-                accessibilityLabel="Country code"
-                placeholder="+91"
-                placeholderTextColor={colors.textMuted}
-              />
-              <Text style={styles.hint}>
-                Please confirm the country code before opening WhatsApp.
-              </Text>
-            </View>
           ) : null}
 
-          {normalized ? (
-            <Text style={styles.normalized}>
-              Number: {maskPhoneNumber(normalized)}
-            </Text>
+          {selection.needsCountryCodeConfirmation ? (
+            <TextInput
+              style={[styles.countryInput, WEB_NO_OUTLINE]}
+              value={selection.countryCode}
+              onChangeText={onCountryCodeChange}
+              keyboardType="phone-pad"
+              maxLength={5}
+              accessibilityLabel="Country code"
+              placeholder="+91"
+              placeholderTextColor={colors.textMuted}
+            />
           ) : null}
 
           <View style={styles.actions}>
@@ -197,16 +208,7 @@ export function WhatsAppPanel({
               disabled={
                 !normalized || (mismatch && !selection.nameConfirmed)
               }
-              accessibilityHint="Opens WhatsApp with the message prefilled. You still press Send in WhatsApp."
             />
-            {selection.phones.length === 0 ? (
-              <PrimaryButton
-                label="Open WhatsApp without a contact"
-                onPress={onOpenManual}
-                loading={isPreparing}
-                variant="secondary"
-              />
-            ) : null}
             <PrimaryButton
               label="Cancel"
               onPress={onCancel}
@@ -214,34 +216,82 @@ export function WhatsAppPanel({
             />
           </View>
         </>
-      ) : (
+      ) : Platform.OS === "web" ? (
         <>
-          {Platform.OS === "web" ? (
-            <Text style={styles.hint}>
-              You will choose the recipient inside WhatsApp. EldenOS cannot
-              access your phone contacts in the browser.
-            </Text>
-          ) : (
-            <PrimaryButton
-              label="Choose recipient"
-              onPress={onChooseRecipient}
-              loading={isPreparing}
-              accessibilityHint="Opens your phone's contact picker."
-            />
-          )}
-          <View style={styles.actions}>
-            <PrimaryButton
-              label="Open WhatsApp without a contact"
-              onPress={onOpenManual}
-              loading={isPreparing}
-              variant="secondary"
-              accessibilityHint="Opens WhatsApp and lets you choose the recipient there."
+          <Text style={styles.label}>
+            {payload.recipientName}&apos;s number
+          </Text>
+          <View style={styles.webPhoneRow}>
+            <View style={styles.prefixPill}>
+              <Text style={styles.prefixText}>+91</Text>
+            </View>
+            <TextInput
+              style={[styles.webPhoneInput, WEB_NO_OUTLINE]}
+              value={webPhone}
+              onChangeText={setWebPhone}
+              keyboardType="phone-pad"
+              maxLength={18}
+              accessibilityLabel={`Phone number for ${payload.recipientName}`}
+              placeholder={`Enter ${payload.recipientName}'s mobile`}
+              placeholderTextColor={colors.textMuted}
             />
           </View>
+
+          {webNormalized && !webNormalized.ok ? (
+            <Text style={styles.invalidPhoneHint}>{webNormalized.message}</Text>
+          ) : null}
+
+          <View style={styles.actions}>
+            {webNormalized?.ok ? (
+              <PrimaryButton
+                label={`Save & open ${payload.recipientName}'s chat`}
+                onPress={() => void onOpenWithPhone(webPhone, "+91")}
+                loading={isPreparing}
+              />
+            ) : (
+              <PrimaryButton
+                label="Open WhatsApp"
+                onPress={onOpenManual}
+                loading={isPreparing}
+              />
+            )}
+
+            <View style={styles.utilityRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Copy WhatsApp message"
+                onPress={() => void handleCopy()}
+                style={styles.utilityChip}
+              >
+                <Ionicons
+                  name={copied ? "checkmark-outline" : "copy-outline"}
+                  size={15}
+                  color={colors.text}
+                />
+                <Text style={styles.utilityChipText}>
+                  {copied ? "Copied!" : "Copy message"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         </>
+      ) : (
+        <View style={styles.actions}>
+          <PrimaryButton
+            label="Choose recipient"
+            onPress={onChooseRecipient}
+            loading={isPreparing}
+          />
+          <PrimaryButton
+            label="Open WhatsApp"
+            onPress={onOpenManual}
+            loading={isPreparing}
+            variant="secondary"
+          />
+        </View>
       )}
 
-      {error && !opened ? (
+      {error ? (
         <View style={styles.errorBox}>
           <Text style={styles.errorText}>{error}</Text>
         </View>
@@ -252,90 +302,134 @@ export function WhatsAppPanel({
 
 const styles = StyleSheet.create({
   panel: {
-    backgroundColor: "#F5F3FF",
+    backgroundColor: colors.lavenderSoft,
     borderWidth: 1,
-    borderColor: "#DDD6FE",
+    borderColor: colors.lavender,
     borderRadius: radius.lg,
-    padding: spacing.lg,
-    marginTop: spacing.md,
-  },
-  eyebrow: {
-    fontSize: typography.caption,
-    fontWeight: "800",
-    color: "#5B21B6",
-    letterSpacing: 1,
-    textTransform: "uppercase",
-  },
-  title: {
-    fontSize: 24,
-    lineHeight: 32,
-    fontWeight: "800",
-    color: colors.text,
+    padding: spacing.md,
     marginTop: spacing.xs,
   },
-  label: {
-    fontSize: typography.caption,
-    fontWeight: "700",
-    color: colors.textMuted,
-    letterSpacing: 0.5,
-    textTransform: "uppercase",
-    marginTop: spacing.md,
-  },
-  value: {
-    fontSize: typography.body,
-    lineHeight: 28,
-    color: colors.text,
-    marginTop: 2,
-  },
-  message: {
-    fontSize: typography.body,
-    lineHeight: 28,
-    color: colors.text,
-    backgroundColor: colors.surface,
-    borderRadius: radius.md,
-    padding: spacing.sm,
-    marginTop: spacing.xs,
-  },
-  successBox: {
-    backgroundColor: "#F0FDF4",
+  openedBar: {
+    backgroundColor: "#ECFDF3",
     borderWidth: 1,
     borderColor: "#BBF7D0",
     borderRadius: radius.md,
-    padding: spacing.md,
-    marginTop: spacing.md,
+    padding: spacing.sm,
+    marginTop: spacing.xs,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: spacing.xs,
   },
-  successTitle: {
-    fontSize: 20,
-    fontWeight: "800",
+  openedLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    flexShrink: 1,
+  },
+  openedText: {
+    fontSize: 15,
+    fontWeight: "700",
     color: "#166534",
+    flexShrink: 1,
   },
-  successText: {
-    fontSize: typography.body,
-    lineHeight: 28,
-    color: colors.text,
+  retryRow: {
+    width: "100%",
+    gap: spacing.xs,
     marginTop: spacing.xs,
   },
-  warningBox: {
-    backgroundColor: "#FFFBEB",
+  label: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: colors.lavenderText,
+    letterSpacing: 0.6,
+    textTransform: "uppercase",
+  },
+  value: {
+    fontSize: typography.body,
+    color: colors.text,
+    marginTop: 2,
+  },
+  webPhoneRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xs,
+    marginTop: spacing.xs,
+  },
+  prefixPill: {
+    minHeight: 48,
+    paddingHorizontal: 14,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: "#FDE68A",
+    borderColor: colors.border,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  prefixText: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  webPhoneInput: {
+    flex: 1,
+    minHeight: 48,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    fontSize: 17,
+    color: colors.text,
+  },
+  invalidPhoneHint: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: colors.warning,
+    marginTop: spacing.xs,
+  },
+  utilityRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.xs,
+  },
+  utilityChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    minHeight: 38,
+  },
+  utilityChipText: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: colors.text,
+  },
+  warningBox: {
+    backgroundColor: colors.butterSoft,
+    borderWidth: 1,
+    borderColor: colors.butter,
     borderRadius: radius.md,
     padding: spacing.md,
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
   },
   warningTitle: {
     fontSize: typography.label,
     fontWeight: "800",
-    color: "#92400E",
+    color: colors.butterText,
   },
   warningText: {
-    fontSize: typography.body,
-    lineHeight: 28,
+    fontSize: 16,
     color: colors.text,
-    marginTop: spacing.xs,
+    marginTop: 4,
   },
   phoneList: {
-    marginTop: spacing.sm,
+    marginTop: spacing.xs,
   },
   phoneOption: {
     backgroundColor: colors.surface,
@@ -344,65 +438,43 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: spacing.sm,
     marginTop: spacing.xs,
-    minHeight: 56,
-    justifyContent: "center",
   },
   phoneOptionSelected: {
     borderColor: colors.accent,
     borderWidth: 2,
   },
   phoneLabel: {
-    fontSize: typography.label,
+    fontSize: 15,
     fontWeight: "700",
     color: colors.text,
   },
   phoneNumber: {
-    fontSize: typography.body,
+    fontSize: 16,
     color: colors.textMuted,
-    marginTop: 2,
-  },
-  countryBox: {
-    marginTop: spacing.sm,
   },
   countryInput: {
     backgroundColor: colors.surface,
-    borderWidth: 2,
+    borderWidth: 1,
     borderColor: colors.border,
     borderRadius: radius.md,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    fontSize: typography.body,
-    color: colors.text,
+    minHeight: 48,
     marginTop: spacing.xs,
-    minHeight: 52,
-  },
-  hint: {
-    fontSize: typography.caption,
-    lineHeight: 22,
-    color: colors.textMuted,
-    marginTop: spacing.xs,
-  },
-  normalized: {
-    fontSize: typography.caption,
-    color: colors.textMuted,
-    marginTop: spacing.sm,
   },
   actions: {
     gap: spacing.sm,
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
   },
   errorBox: {
-    backgroundColor: "#FEF2F2",
+    backgroundColor: "#FEECEC",
     borderWidth: 1,
     borderColor: "#FECACA",
     borderRadius: radius.md,
     padding: spacing.sm,
-    marginTop: spacing.md,
+    marginTop: spacing.sm,
   },
   errorText: {
-    fontSize: typography.body,
-    lineHeight: 26,
+    fontSize: 15,
     color: "#991B1B",
-    marginTop: spacing.xs,
   },
 });

@@ -31,11 +31,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-elden}:${POSTGRES_PASSWORD:-elden_dev_password}@db:5432/${POSTGRES_DB:-eldenos}
       ENVIRONMENT: ${ENVIRONMENT:-development}
-      LLM_ENABLED: ${LLM_ENABLED:-false}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      WISPR_FLOW_API_KEY: ${WISPR_FLOW_API_KEY:-}
-      WISPR_API_URL: ${WISPR_API_URL:-https://platform-api.wisprflow.ai/api/v1/dash/api}
-      WISPR_TIMEOUT_SECONDS: ${WISPR_TIMEOUT_SECONDS:-30}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_ENABLED: ${GEMINI_ENABLED:-true}
     ports:
       - "8000:8000"
     depends_on:

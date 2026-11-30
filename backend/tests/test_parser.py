@@ -370,3 +370,11 @@ def test_deterministic_output() -> None:
 def test_source_text_preserved() -> None:
     text = "Remind me to take my medicine tomorrow at 8 AM."
     assert parse(text).source_text == text
+
+
+def test_relative_minute_offset() -> None:
+    plan = parse("Remind me to take my medicine in 1 minute.")
+    action = plan.actions[0]
+    assert action.payload["date"] == "2026-11-27"
+    assert action.payload["time"] == "09:01"
+    assert action.missing_fields == []

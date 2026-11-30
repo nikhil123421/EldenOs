@@ -51,9 +51,9 @@ export function ClarificationPanel({ clarifications, actions }: Props) {
 
 const styles = StyleSheet.create({
   panel: {
-    backgroundColor: "#FFFBEB",
-    borderWidth: 1,
-    borderColor: "#FDE68A",
+    backgroundColor: colors.butterSoft,
+    borderWidth: 1.5,
+    borderColor: colors.butter,
     borderRadius: radius.lg,
     padding: spacing.lg,
     marginTop: spacing.md,
@@ -62,7 +62,7 @@ const styles = StyleSheet.create({
     fontSize: 24,
     lineHeight: 32,
     fontWeight: "800",
-    color: "#92400E",
+    color: colors.butterText,
   },
   question: {
     fontSize: typography.body,
