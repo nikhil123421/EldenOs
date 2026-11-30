@@ -16,12 +16,19 @@ import {
 import { ActionCard } from "./src/components/ActionCard";
 import { ClarificationPanel } from "./src/components/ClarificationPanel";
 import { PrimaryButton } from "./src/components/PrimaryButton";
+import { SpeechControls } from "./src/components/SpeechControls";
 import { StatusBanner } from "./src/components/StatusBanner";
 import { WhatsAppPanel } from "./src/components/WhatsAppPanel";
 import {
   type ConnectionState,
   useEldenFlow,
 } from "./src/hooks/useEldenFlow";
+import { useSpeech } from "./src/hooks/useSpeech";
+import {
+  buildConfirmationSpeech,
+  buildExecutionSpeech,
+  buildPlanSpeech,
+} from "./src/services/speechSummary";
 import { colors, radius, spacing, typography } from "./src/theme";
 
 function connectionMeta(connection: ConnectionState): {
@@ -80,6 +87,7 @@ function ConnectionIndicator({
 
 export default function App() {
   const flow = useEldenFlow();
+  const speech = useSpeech();
   const { width } = useWindowDimensions();
   const [isFocused, setIsFocused] = useState(false);
   const isWide = width >= 760;
@@ -87,6 +95,19 @@ export default function App() {
   const hasDraft = flow.draftPlan !== null;
   const isConfirmed = flow.confirmationResult !== null;
   const prepareLabel = hasDraft ? "Update plan" : "Prepare my plan";
+
+  const planSpeechText = flow.draftPlan
+    ? buildPlanSpeech(flow.draftPlan, speech.language)
+    : "";
+  const confirmationSpeechText = flow.confirmationResult
+    ? buildConfirmationSpeech(
+        flow.confirmationResult.plan.actions.length,
+        speech.language
+      )
+    : "";
+  const executionSpeechText = flow.executionResult
+    ? buildExecutionSpeech(flow.executionResult, speech.language)
+    : "";
 
   const executionActions = flow.executionResult?.actions ?? [];
   const scheduledReminders = executionActions.filter(
@@ -186,8 +207,8 @@ export default function App() {
                 editable={!flow.isParsing && !flow.isConfirming}
               />
               <Text style={styles.inputHint}>
-                Tap the text box, then use the Wispr Flow floating button to
-                speak.
+                Tap the text box, use the Wispr Flow floating button to speak,
+                and then review the transcribed text.
               </Text>
 
               <Pressable
@@ -239,6 +260,22 @@ export default function App() {
                     actions={flow.draftPlan.actions}
                   />
                 ) : null}
+
+                <SpeechControls
+                  speech={speech}
+                  listenLabel={
+                    flow.isIncomplete
+                      ? "Listen to what I need"
+                      : "Listen to my plan"
+                  }
+                  onListen={() => void speech.speakPlan(flow.draftPlan!)}
+                  spokenText={planSpeechText}
+                  summaryTitle={
+                    flow.isIncomplete
+                      ? "What I will say about the missing details"
+                      : "What I will say about your plan"
+                  }
+                />
 
                 <View style={styles.actionList}>
                   {flow.draftPlan.actions.map((action, index) => (
@@ -307,6 +344,34 @@ export default function App() {
                             : "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
                         : "Nothing has been sent or scheduled yet. This milestone records your approval only."}
                     </Text>
+
+                    <SpeechControls
+                      speech={speech}
+                      listenLabel={
+                        flow.executionResult
+                          ? "Listen to the results"
+                          : "Listen to my confirmation"
+                      }
+                      onListen={() => {
+                        if (flow.executionResult) {
+                          void speech.speakExecution(flow.executionResult);
+                        } else {
+                          void speech.speakConfirmation(
+                            flow.confirmationResult!.plan.actions.length
+                          );
+                        }
+                      }}
+                      spokenText={
+                        flow.executionResult
+                          ? executionSpeechText
+                          : confirmationSpeechText
+                      }
+                      summaryTitle={
+                        flow.executionResult
+                          ? "What I will say about the results"
+                          : "What I will say about your confirmation"
+                      }
+                    />
 
                     {flow.executionNotice ? (
                       <StatusBanner

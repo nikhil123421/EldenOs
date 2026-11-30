@@ -5,10 +5,12 @@ India. The goal is to let someone describe everyday phone tasks in natural
 language — reminders, calendar entries, WhatsApp messages — and have the
 assistant turn that into clear, confirmable actions.
 
-> **Milestone status:** this repository currently contains the **full-stack
-> foundation only**. The app starts, the browser UI loads, and the frontend
-> verifies a real backend + PostgreSQL connection. Voice input, the AI planner,
-> action execution and device integrations are **not implemented yet**.
+> **Milestone status:** the full workflow is implemented — instruction input
+> (typed or dictated with Wispr Flow), deterministic parsing, review,
+> confirmation, Android reminders, calendar events, WhatsApp message
+> preparation, and spoken feedback with Expo Speech. The browser app works
+> without any API key. Physical Android verification and the EAS cloud build
+> are still outstanding; see [Verification status](#verification-status).
 
 ## Stack
 
@@ -94,34 +96,127 @@ docker compose up --build
 
 ## Using EldenOS
 
-1. Open http://localhost:8080 (or the Expo Go app).
+1. Open http://localhost:8080 (or the Android app).
 2. Tap the large text box and type, or use the Wispr Flow floating button to
    dictate. Wispr Flow inserts text into the focused field; EldenOS does not
    receive raw audio or control Wispr Flow.
 3. Press **Prepare my plan**.
 4. Review the action cards. Each card shows the category, the details EldenOS
    understood, and any missing information.
-5. If a clarification appears, edit the instruction and press **Update plan**.
-   The old draft is replaced by the new backend response.
-6. When the plan is complete, press **Confirm these actions**. EldenOS saves the
-   plan and records your confirmation.
-7. The result screen shows the plan as `confirmed` and each action as
+5. Press **Listen to my plan** to hear a spoken summary of the actual actions,
+   dates and times. Press **Stop speaking** to stop. The same words are always
+   shown in writing. Choose **English** or **हिन्दी** with the language control.
+6. If a clarification appears, edit the instruction and press **Update plan**.
+   The old draft is replaced by the new backend response. **Listen to what I
+   need** speaks the clarification questions.
+7. When the plan is complete, press **Confirm these actions**. EldenOS saves the
+   plan and records your confirmation, and offers a spoken confirmation.
+8. The result screen shows the plan as `confirmed` and each action as
    `approved`.
-8. Press **Execute approved actions**. On Android, EldenOS requests notification
+9. Press **Execute approved actions**. On Android, EldenOS requests notification
    and calendar permissions, schedules real local notifications for reminders,
    and creates real calendar events in the device's writable calendar with Expo
    Calendar. Each operation reports the actual device identifier to FastAPI.
-9. For a WhatsApp action, review the message, press **Choose recipient**, pick a
-   contact in the Android contact picker, confirm the name and phone number, then
-   press **Open WhatsApp**. WhatsApp opens with the message prefilled; you press
-   Send yourself. EldenOS reports that the composer opened, not that a message
-   was sent.
-10. On the web build, device APIs are not called. Reminders and calendar events
+10. Press **Listen to the results** to hear a summary built only from the
+    backend's recorded results.
+11. For a WhatsApp action, review the message, press **Choose recipient**, pick a
+    contact in the Android contact picker, confirm the name and phone number, then
+    press **Open WhatsApp**. WhatsApp opens with the message prefilled; you press
+    Send yourself. EldenOS reports that the composer opened, not that a message
+    was sent.
+12. On the web build, device APIs are not called. Reminders and calendar events
     stay pending with an external Google Calendar draft link, and WhatsApp opens
     the generic `wa.me/?text=` link so you choose the recipient inside WhatsApp.
 
 If saving succeeds but confirmation fails, the screen keeps the saved plan ID
 and offers **Retry confirmation**. Retrying does not create a second plan.
+
+## Spoken feedback (Expo Speech)
+
+EldenOS reads its understanding and results aloud with `expo-speech`. Speech is
+always optional and always mirrored in writing.
+
+- **Languages:** Indian English (`en-IN`) and Hindi (`hi-IN`). English is the
+  default. The app checks the device's installed voices
+  (`Speech.getAvailableVoicesAsync()`) before offering a language.
+- **Voice choice:** an exact `en-IN` / `hi-IN` voice is preferred, then another
+  regional variant of the same language, then a bare `en` / `hi` voice. Voice
+  identifiers are read at runtime; none are hardcoded.
+- **Missing Hindi voice:** the language button shows **No voice**, and pressing
+  **Listen** explains that spoken Hindi is unavailable while keeping the written
+  summary. The app never crashes because a voice is missing.
+- **Calm rate:** speech uses a rate of `0.9` and normal pitch.
+- **No overlap:** starting a new summary stops the current one first. Speech is
+  only started by a button press, never by a React rerender.
+- **Honest results:** the spoken result summary announces only actions the
+  backend recorded as `succeeded`; failed and pending actions are described by
+  their real state. The full WhatsApp message is never read aloud.
+- **Web:** browsers that support the Web Speech API can speak; if no voices are
+  available the written summary is still shown.
+
+## Android demo setup (standalone APK)
+
+The LAN-based demo requires the laptop and phone to stay on the **same Wi-Fi
+network** for the whole demonstration.
+
+1. **Start the backend with Docker Compose** on the laptop:
+
+   ```bash
+   docker compose up -d
+   docker compose ps        # db, backend and web must be healthy
+   ```
+
+2. **Find the Windows LAN IP** of the active Wi-Fi adapter:
+
+   ```powershell
+   ipconfig
+   ```
+
+   Use the `IPv4 Address` of the Wi-Fi adapter, for example `192.168.1.10`.
+
+3. **Confirm the phone and laptop are on the same Wi-Fi.** Open
+   `http://<LAN-IP>:8000/health` in the phone's browser; it should return
+   `{"status":"ok","db":"ok"}`. If it does not, allow inbound TCP 8000 through
+   Windows Firewall for private networks.
+
+4. **Configure the Expo preview environment variable** (public config, not a
+   secret):
+
+   ```bash
+   cd mobile
+   eas env:set --name EXPO_PUBLIC_API_URL --value http://<LAN-IP>:8000 --environment preview --visibility plaintext
+   eas env:list --environment preview
+   ```
+
+   The `preview` profile in `mobile/eas.json` sets `environment: "preview"`,
+   `distribution: "internal"` and `android.buildType: "apk"`.
+
+5. **Build and install the APK:**
+
+   ```bash
+   eas login
+   eas build --profile preview --platform android
+   ```
+
+   Install the resulting APK on the phone. The app opens without Metro and calls
+   the backend at the configured LAN URL.
+
+6. **Verify backend connectivity:** the home screen should show **Connected**.
+
+7. **Test the three integrations** with the representative instruction:
+
+   > "Remind me to take my medicine tomorrow at 8 AM, add my doctor's
+   > appointment tomorrow at 10 AM to my calendar, and prepare a WhatsApp
+   > message for Rahul saying I will meet him after the appointment."
+
+   Confirm the reminder appears in notifications, the event appears in the
+   calendar, and WhatsApp opens with the message prefilled for manual sending.
+
+> **Cleartext HTTP:** the demo backend is plain HTTP on the LAN, so
+> `android.usesCleartextTraffic` is enabled in `app.json` for this prototype.
+> Production deployments must use HTTPS and remove this setting.
+
+See [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for the recording script.
 
 ## Run the Android app with Expo Go
 
@@ -189,29 +284,31 @@ physical phone and talks to the backend container over your local network.
 
 ## Android development build (EAS)
 
-The reminder integration uses `expo-notifications`, a native module. Expo Go may
-not include the SDK 58 version, so a development build is the reliable path.
+The reminder, calendar, contacts and speech integrations use native modules.
+Expo Go may not include the SDK 58 versions, so a development or preview build
+is the reliable path.
 
 The project is prepared with:
 
 - `expo-dev-client`
-- `expo-notifications` and its config plugin
-- `mobile/eas.json` with a `development` profile (APK, internal distribution)
+- `expo-notifications`, `expo-calendar`, `expo-contacts`, `expo-speech` and
+  their config plugins
+- `mobile/eas.json` with a `development` profile (dev client, APK, internal) and
+  a `preview` profile (standalone APK, internal, `environment: "preview"`)
 
-EAS is **not authenticated** on this machine, so no cloud build was created.
-To create one:
+EAS is **not authenticated** on this machine (`eas whoami` → `Not logged in`), so
+no cloud build was created. To create one:
 
 ```bash
 cd mobile
 eas login
-eas init
-eas build --profile development --platform android
+eas build --profile preview --platform android
 ```
 
-Install the resulting APK on the phone, then run:
+For a development build instead:
 
 ```bash
-cd mobile
+eas build --profile development --platform android
 npx expo start --dev-client
 ```
 
@@ -320,7 +417,8 @@ EldenOS/
 ├── .gitignore
 ├── README.md
 ├── docs/
-│   └── ARCHITECTURE.md
+│   ├── ARCHITECTURE.md
+│   └── DEMO_SCRIPT.md
 ├── backend/
 │   ├── Dockerfile
 │   ├── entrypoint.sh
@@ -348,9 +446,9 @@ EldenOS/
     ├── .env.example
     ├── src/
     │   ├── api/client.ts
-    │   ├── components/{ActionCard,ClarificationPanel,PrimaryButton,StatusBanner}.tsx
-    │   ├── hooks/useEldenFlow.ts
-    │   ├── services/{executionOrchestrator.ts,reminderScheduler.ts,reminderTypes.ts,calendarScheduler.ts,calendarTypes.ts}
+    │   ├── components/{ActionCard,ClarificationPanel,PrimaryButton,SpeechControls,StatusBanner,WhatsAppPanel}.tsx
+    │   ├── hooks/{useEldenFlow.ts,useSpeech.ts}
+    │   ├── services/{executionOrchestrator.ts,reminderScheduler.ts,reminderTypes.ts,calendarScheduler.ts,calendarTypes.ts,speechService.ts,speechSummary.ts}
     │   ├── utils/format.ts
     │   └── theme.ts
     └── assets/
@@ -392,6 +490,13 @@ EldenOS/
 - The web build never calls native notification, calendar or contact APIs and
   leaves device actions `awaiting_device_execution`, offering an external Google
   Calendar draft link and the generic WhatsApp link.
+- Spoken feedback uses `expo-speech`: **Listen to my plan**, **Listen to my
+  confirmation** and **Listen to the results** read summaries built from the real
+  backend data, with **Stop speaking** and an English/Hindi selector. The same
+  words are always shown in writing.
+- The spoken result summary announces only actions the backend recorded as
+  `succeeded`; failed and pending actions are described honestly. The full
+  WhatsApp message is never read aloud.
 - `POST /api/v1/plans/{id}/actions/{action_id}/result` records a device success
   or failure and re-aggregates the plan.
 - The UI never claims that an action was executed; it shows
@@ -629,18 +734,29 @@ Plan: `needs_clarification` → `pending_confirmation` → `confirmed` →
 Action: `needs_clarification` → `pending_confirmation` → `approved` →
 `awaiting_device_execution` → `succeeded` / `failed`, plus `skipped`.
 
+## Verification status
+
+| Capability | Status |
+| --- | --- |
+| Backend parser, plan lifecycle, execution results | Verified by 91 backend tests |
+| Frontend flow, schedulers, orchestrator, speech service and summaries | Verified by 148 frontend tests (Vitest, mocked native modules) |
+| Expo Web export | Verified (`npx expo export --platform web`) |
+| Docker stack (db, backend, web) | Verified healthy; `http://localhost:8080` loads |
+| Browser parse → review → confirm → execute (web fallback) | Verified in a browser |
+| Android reminders, calendar events, contact picker, WhatsApp composer | Implemented and unit-tested with mocks; **not verified on a physical device** |
+| Wispr Flow dictation into the text field | Implemented (real multiline `TextInput`); **not verified on a physical device** |
+| Expo Speech read-back on Android | Implemented and unit-tested with mocks; **not verified on a physical device** |
+| Standalone preview APK | **Not built** — EAS is not authenticated on this machine |
+
 ## Not implemented yet
 
 - Automatic WhatsApp sending, delivery receipts or read receipts. EldenOS only
   opens the composer.
-- Physical Android verification of reminders, calendar events and WhatsApp
-  contact selection. The code is implemented and unit-tested (105 passing
-  frontend tests, 91 passing backend tests); EAS is unauthenticated on this
-  machine so no cloud development build was created.
+- Physical Android verification of reminders, calendar events, WhatsApp contact
+  selection, Wispr Flow dictation and Expo Speech. The code is implemented and
+  unit-tested; EAS is unauthenticated on this machine so no cloud build exists.
 - LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
-- Physical-device verification of Wispr Flow dictation. The editable input is
-  implemented; device testing is manual.
 
 ## Troubleshooting
 

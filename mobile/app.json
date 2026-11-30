@@ -34,6 +34,7 @@
     },
     "android": {
       "package": "com.eldenos.app",
+      "usesCleartextTraffic": true,
       "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
       "permissions": [
         "POST_NOTIFICATIONS",

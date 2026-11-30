@@ -263,6 +263,14 @@ produce identical output. No network, LLM or external NLP dependency is used.
   confirm; platform-aware base URL, timeouts and friendly errors.
 - `mobile/src/hooks/useEldenFlow.ts` — screen-level state machine for input,
   draft, parsing, confirmation, persisted plan ID and errors.
+- `mobile/src/hooks/useSpeech.ts` — spoken-feedback state (language, status,
+  availability) and listen/stop actions.
+- `mobile/src/services/speechService.ts` — Expo Speech wrapper with voice
+  selection, overlap prevention and graceful fallback.
+- `mobile/src/services/speechSummary.ts` — pure spoken-summary builders from
+  real backend data.
+- `mobile/src/components/SpeechControls.tsx` — large Listen/Stop controls,
+  language selector and the written summary.
 - `mobile/src/components/ActionCard.tsx` — accessible reminder/calendar/WhatsApp
   card with friendly date/time formatting.
 - `mobile/src/components/ClarificationPanel.tsx` — missing-detail questions.
@@ -529,3 +537,77 @@ Then rebuild. Do not "fix" this by ignoring install errors.
   deterministic fallback.
 - `mobile/src/services/` — additional device integrations, each with a web stub
   and unit tests.
+
+## Voice input and spoken feedback
+
+EldenOS is voice-first in both directions, using two separate mechanisms.
+
+### Voice input: Wispr Flow (external)
+
+- Wispr Flow is a separate Android dictation app. It types into the focused
+  field of any app.
+- EldenOS provides a real multiline React Native `TextInput` with focus styling,
+  multiline editing, keyboard handling and accessibility labels. It does not
+  record audio, does not use a microphone API and does not integrate Wispr
+  Flow's SDK.
+- The dictated text stays editable; the user reviews it before pressing
+  **Prepare my plan**.
+
+### Spoken feedback: Expo Speech (in-app)
+
+- `mobile/src/services/speechService.ts` wraps `expo-speech`:
+  - `speakText(text, language)` — stops any current utterance, selects a voice,
+    and speaks at a calm rate (`0.9`).
+  - `stopSpeaking()` — interrupts the current utterance.
+  - `getAvailableSpeechVoices()` — returns the runtime voices, cached briefly.
+  - `getSpeechAvailability(language)` / `isSpeechAvailable(language)` — report
+    whether a matching voice exists.
+- Voice selection (`selectVoice`) scores runtime voices: exact `en-IN` / `hi-IN`
+  first, then another regional variant of the same language, then a bare
+  language tag. Voice identifiers are never hardcoded.
+- A missing voice, a missing engine or a runtime error returns a result object
+  instead of throwing. The written summary is always shown.
+
+### Spoken summaries
+
+`mobile/src/services/speechSummary.ts` builds every sentence from the actual
+backend response:
+
+- `buildPlanSpeech(draft, language)` — lists each parsed action with its real
+  date and time. For an incomplete plan it speaks the clarification questions
+  instead of claiming the plan is ready.
+- `buildConfirmationSpeech(count, language)` — confirms approval without
+  claiming completion.
+- `buildExecutionSpeech(execution, language)` — announces only actions whose
+  backend status is `succeeded`; failed and pending actions are described by
+  their real state. The WhatsApp message body is never read aloud.
+
+`mobile/src/hooks/useSpeech.ts` holds the language, status and availability
+state. Speech only starts from a button press, never from an effect, so a React
+rerender cannot restart or repeat an utterance. `SpeechControls.tsx` renders the
+large **Listen** and **Stop speaking** controls, the English/Hindi selector and
+the written copy of the summary.
+
+### Browser versus Android
+
+- Android: `expo-speech` uses the device TTS engine; installed voices vary by
+  device and language pack.
+- Web: `expo-speech` uses the browser Web Speech API when available; otherwise
+  the written summary remains.
+- Speech is never required for the app to start or for any action to work.
+
+## EAS standalone Android APK
+
+- `mobile/eas.json` defines:
+  - `development` — dev client, internal distribution, APK.
+  - `preview` — standalone APK, internal distribution, `environment: "preview"`.
+  - `production` — default.
+- `EXPO_PUBLIC_API_URL` is bundled at build time. For the LAN demo it is set as a
+  plaintext Expo environment variable for the `preview` environment:
+  `eas env:set --name EXPO_PUBLIC_API_URL --value http://<LAN-IP>:8000 --environment preview --visibility plaintext`.
+- `android.usesCleartextTraffic` is enabled because the demo backend is plain
+  HTTP on the LAN. Production must use HTTPS.
+- The APK reaches the backend through the laptop's LAN IP and host port 8000;
+  the phone and laptop must be on the same network and Windows Firewall must
+  allow inbound TCP 8000.
+- EAS is not authenticated on this machine, so no APK has been built.
