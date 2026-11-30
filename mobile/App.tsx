@@ -87,6 +87,39 @@ export default function App() {
   const isConfirmed = flow.confirmationResult !== null;
   const prepareLabel = hasDraft ? "Update plan" : "Prepare my plan";
 
+  const executionActions = flow.executionResult?.actions ?? [];
+  const scheduledReminders = executionActions.filter(
+    (action) =>
+      action.action_type === "reminder" && action.status === "succeeded"
+  );
+  const pendingActions = executionActions.filter(
+    (action) => action.status === "awaiting_device_execution"
+  );
+  const failedActions = executionActions.filter(
+    (action) => action.status === "failed"
+  );
+  const executionSummary = flow.executionResult
+    ? [
+        scheduledReminders.length > 0
+          ? scheduledReminders.length === 1
+            ? "Reminder scheduled."
+            : `${scheduledReminders.length} reminders scheduled.`
+          : null,
+        pendingActions.length > 0
+          ? `${pendingActions.length} ${
+              pendingActions.length === 1 ? "action is" : "actions are"
+            } awaiting device execution.`
+          : null,
+        failedActions.length > 0
+          ? `${failedActions.length} ${
+              failedActions.length === 1 ? "action" : "actions"
+            } could not be completed.`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" ") || "All actions are complete."
+    : null;
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
@@ -239,45 +272,49 @@ export default function App() {
                     />
 
                     <Text style={styles.successText}>
-                      {flow.executionResult
-                        ? flow.executionResult.actions.length === 1
-                          ? "Your action is awaiting device execution."
-                          : `All ${flow.executionResult.actions.length} actions are awaiting device execution.`
-                        : flow.confirmationResult.plan.actions.length === 1
+                      {executionSummary ??
+                        (flow.confirmationResult.plan.actions.length === 1
                           ? "Your action is approved and waiting to be carried out."
-                          : `All ${flow.confirmationResult.plan.actions.length} actions are approved and waiting to be carried out.`}
+                          : `All ${flow.confirmationResult.plan.actions.length} actions are approved and waiting to be carried out.`)}
                     </Text>
 
                     <Text style={styles.successNote}>
                       {flow.executionResult
-                        ? "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
+                        ? scheduledReminders.length > 0
+                          ? "Reminders are scheduled on this device. Calendar and WhatsApp actions are not executed yet."
+                          : "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
                         : "Nothing has been sent or scheduled yet. This milestone records your approval only."}
                     </Text>
 
-                    {flow.executionResult ? (
+                    {flow.executionNotice ? (
                       <StatusBanner
                         tone="info"
-                        title="Your actions are ready for device execution."
-                        message={flow.executionResult.message}
+                        title="Device execution"
+                        message={flow.executionNotice}
                       />
-                    ) : (
-                      <>
-                        {flow.executionError ? (
-                          <StatusBanner
-                            tone="warning"
-                            title="Execution could not be started"
-                            message={flow.executionError}
-                          />
-                        ) : null}
-                        <PrimaryButton
-                          label="Execute approved actions"
-                          onPress={() => void flow.execute()}
-                          loading={flow.isExecuting}
-                          disabled={flow.isConfirming}
-                          accessibilityHint="Sends the approved actions to your device for execution."
-                        />
-                      </>
-                    )}
+                    ) : null}
+
+                    {flow.executionError ? (
+                      <StatusBanner
+                        tone="warning"
+                        title="Execution needs attention"
+                        message={flow.executionError}
+                      />
+                    ) : null}
+
+                    {!flow.executionResult || flow.executionError ? (
+                      <PrimaryButton
+                        label={
+                          flow.executionError
+                            ? "Retry execution"
+                            : "Execute approved actions"
+                        }
+                        onPress={() => void flow.execute()}
+                        loading={flow.isExecuting}
+                        disabled={flow.isConfirming}
+                        accessibilityHint="Sends the approved actions to your device for execution."
+                      />
+                    ) : null}
 
                     <View style={styles.actionList}>
                       {(flow.executionResult
@@ -304,8 +341,9 @@ export default function App() {
             ) : null}
 
             <Text style={styles.footer}>
-              EldenOS prepares and confirms plans. Reminders, calendar events and
-              WhatsApp messages are not sent yet.
+              EldenOS prepares and confirms plans. On Android, reminders are
+              scheduled as local notifications. Calendar events and WhatsApp
+              messages are not executed yet.
             </Text>
           </View>
         </ScrollView>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Platform } from "react-native";
 
 import {
   ApiConfigError,
@@ -9,10 +10,16 @@ import {
   fetchPing,
   isApiConfigured,
   parseInstruction,
+  recordActionResult,
   type PlanConfirmResponse,
   type PlanDraft,
   type PlanExecutionResponse,
 } from "../api/client";
+import { executeReminderActions } from "../services/executionOrchestrator";
+import {
+  ensureReminderPermissions,
+  scheduleReminder,
+} from "../services/reminderScheduler";
 
 export const SAMPLE_INSTRUCTION =
   "Remind me to take my medicine tomorrow at 8 AM, add my doctor's appointment tomorrow at 10 AM to my calendar, and prepare a WhatsApp message for Rahul saying I will meet him after the appointment.";
@@ -43,6 +50,7 @@ export function useEldenFlow() {
     useState<PlanExecutionResponse | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [executionError, setExecutionError] = useState<string | null>(null);
+  const [executionNotice, setExecutionNotice] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmationError, setConfirmationError] = useState<string | null>(
     null
@@ -96,6 +104,7 @@ export function useEldenFlow() {
     setConfirmationResult(null);
     setExecutionResult(null);
     setExecutionError(null);
+    setExecutionNotice(null);
     setPersistedPlanId(null);
 
     try {
@@ -124,6 +133,7 @@ export function useEldenFlow() {
     setConfirmationError(null);
     setExecutionResult(null);
     setExecutionError(null);
+    setExecutionNotice(null);
 
     let planId = persistedPlanId;
 
@@ -160,6 +170,7 @@ export function useEldenFlow() {
   const execute = useCallback(async () => {
     if (
       !persistedPlanId ||
+      !confirmationResult ||
       parsingRef.current ||
       confirmingRef.current ||
       executingRef.current
@@ -170,17 +181,70 @@ export function useEldenFlow() {
     executingRef.current = true;
     setIsExecuting(true);
     setExecutionError(null);
+    setExecutionNotice(null);
 
     try {
-      const result = await executePlan(persistedPlanId);
-      setExecutionResult(result);
+      const reminderActions = confirmationResult.plan.actions.filter(
+        (action) => action.action_type === "reminder"
+      );
+
+      let exactAlarm = false;
+      let notice: string | null = null;
+
+      if (reminderActions.length > 0 && Platform.OS !== "web") {
+        const permission = await ensureReminderPermissions();
+        if (!permission.granted) {
+          setExecutionError(permission.message);
+          return;
+        }
+        exactAlarm = permission.exactAlarm;
+        if (!exactAlarm) {
+          notice =
+            "Android may deliver this reminder approximately because exact-alarm permission is unavailable.";
+        }
+      }
+
+      let latest = await executePlan(persistedPlanId);
+
+      if (Platform.OS === "web") {
+        setExecutionResult(latest);
+        setExecutionNotice(
+          "Reminders can only be scheduled in the Android app. This browser cannot schedule device notifications."
+        );
+        return;
+      }
+
+      const outcome = await executeReminderActions(latest.actions, {
+        schedule: (action) => scheduleReminder(action, exactAlarm),
+        report: (actionId, payload) =>
+          recordActionResult(persistedPlanId, actionId, payload),
+      });
+
+      if (outcome.latest) {
+        latest = outcome.latest;
+      }
+      setExecutionResult(latest);
+
+      if (outcome.reportError) {
+        setExecutionError(outcome.reportError);
+      }
+
+      if (outcome.scheduled > 0 || outcome.failed > 0) {
+        const schedulingNote =
+          outcome.failed > 0
+            ? "Some reminders could not be scheduled. Review the action cards."
+            : "Reminder scheduling finished. Calendar and WhatsApp actions remain awaiting their integrations.";
+        notice = notice ? `${notice} ${schedulingNote}` : schedulingNote;
+      }
+
+      setExecutionNotice(notice);
     } catch (error) {
       setExecutionError(friendlyError(error));
     } finally {
       executingRef.current = false;
       setIsExecuting(false);
     }
-  }, [persistedPlanId]);
+  }, [persistedPlanId, confirmationResult]);
 
   const reset = useCallback(() => {
     setInputText("");
@@ -189,6 +253,7 @@ export function useEldenFlow() {
     setConfirmationResult(null);
     setExecutionResult(null);
     setExecutionError(null);
+    setExecutionNotice(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -200,6 +265,7 @@ export function useEldenFlow() {
     setConfirmationResult(null);
     setExecutionResult(null);
     setExecutionError(null);
+    setExecutionNotice(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -215,6 +281,7 @@ export function useEldenFlow() {
     executionResult,
     isExecuting,
     executionError,
+    executionNotice,
     errorMessage,
     confirmationError,
     connection,

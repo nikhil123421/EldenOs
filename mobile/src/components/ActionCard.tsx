@@ -131,8 +131,10 @@ function statusMeta(
   }
 }
 
+type ActionCardAction = ActionDraft & { error_message?: string | null };
+
 type Props = {
-  action: ActionDraft;
+  action: ActionCardAction;
   index: number;
   status?: string;
 };
@@ -145,7 +147,15 @@ export function ActionCard({ action, index, status }: Props) {
   };
   const rows = detailRows(action);
   const missing = action.missing_fields ?? [];
-  const statusInfo = statusMeta(status);
+  const baseStatusInfo = statusMeta(status);
+  const statusInfo =
+    action.action_type === "reminder" && status === "succeeded"
+      ? {
+          label: "Reminder scheduled",
+          color: "#166534",
+          background: "#DCFCE7",
+        }
+      : baseStatusInfo;
 
   const accessibilityLabel = [
     `Action ${index + 1}. ${category.label}. ${action.title}.`,
@@ -190,6 +200,13 @@ export function ActionCard({ action, index, status }: Props) {
           <Text style={styles.missingText}>
             {missing.map((field) => FIELD_LABELS[field] ?? field).join(", ")}
           </Text>
+        </View>
+      ) : null}
+
+      {action.error_message ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorTitle}>Could not complete</Text>
+          <Text style={styles.errorText}>{action.error_message}</Text>
         </View>
       ) : null}
 
@@ -284,6 +301,25 @@ const styles = StyleSheet.create({
     color: "#92400E",
   },
   missingText: {
+    fontSize: typography.body,
+    lineHeight: 26,
+    color: colors.text,
+    marginTop: spacing.xs,
+  },
+  errorBox: {
+    marginTop: spacing.md,
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    borderRadius: radius.md,
+    padding: spacing.sm,
+  },
+  errorTitle: {
+    fontSize: typography.label,
+    fontWeight: "800",
+    color: "#991B1B",
+  },
+  errorText: {
     fontSize: typography.body,
     lineHeight: 26,
     color: colors.text,

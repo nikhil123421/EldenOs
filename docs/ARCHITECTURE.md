@@ -302,14 +302,78 @@ POST /api/v1/parse ──► draft (actions + clarifications)
                       │                  │
                       │                  ▼
                       │          executing + awaiting_device_execution cards
+                      │                  │
+                      │                  ▼
+                      │          reminderScheduler (Android)
+                      │          ├── permission + channel
+                      │          ├── reuse existing notification by action ID
+                      │          └── scheduleNotificationAsync
+                      │                  │
+                      │                  ▼
+                      │          POST .../actions/{id}/result
+                      │                  │
+                      │                  ▼
+                      │          reminder: succeeded
+                      │          calendar/WhatsApp: awaiting
                       └── failure ──► keep plan ID, offer Retry confirmation
 ```
 
-The client never marks an action `succeeded`. Confirmation only records
-approval. Execution dispatches jobs; the device integrations report results in
-later milestones. The web build calls the same relative `/api/...` paths as the
-direct backend API; Nginx proxies them unchanged, and the two paths return
-identical parser results for the same request body.
+The client never marks an action `succeeded` without a real device result.
+Confirmation only records approval. On Android, the reminder scheduler performs
+the device operation and reports the actual notification ID; calendar and
+WhatsApp remain pending. On web, no native notification API is called. The web
+build calls the same relative `/api/...` paths as the direct backend API; Nginx
+proxies them unchanged, and the two paths return identical parser results for
+the same request body.
+
+## Reminder execution
+
+`mobile/src/services/reminderScheduler.ts` (native) and
+`reminderScheduler.web.ts` (web stub) implement local reminders.
+
+### Android flow
+
+1. The user presses **Execute approved actions** on a plan containing reminders.
+2. `ensureReminderPermissions()` creates the `reminders` channel, requests
+   notification permission, and checks exact-alarm permission.
+3. `POST /api/v1/plans/{id}/execute` returns the approved jobs.
+4. For each `reminder` action, `scheduleReminder()`:
+   - validates `date`, `time` and `timezone`;
+   - converts the wall-clock time to an absolute `Date` (Asia/Kolkata is a fixed
+     +05:30 offset);
+   - rejects past times;
+   - looks for an existing scheduled notification with
+     `data.eldenosActionId === action.id`;
+   - schedules with `identifier: action.id` and the `reminders` channel;
+   - stores the action-ID-to-notification-ID mapping in AsyncStorage.
+5. The actual notification ID is reported to
+   `POST /api/v1/plans/{id}/actions/{action_id}/result` with
+   `operation: "notification_scheduled"`.
+6. Calendar and WhatsApp actions are left `awaiting_device_execution`.
+
+### Idempotency
+
+- The action ID is the stable identity and the notification identifier.
+- A retry checks Expo's scheduled notifications and the AsyncStorage mapping
+  before scheduling.
+- If scheduling succeeded but the result report failed, the next retry finds the
+  existing notification and reports its ID instead of scheduling another.
+- The backend also treats identical result submissions as idempotent.
+
+### Permissions and exact alarms
+
+- `POST_NOTIFICATIONS` and `SCHEDULE_EXACT_ALARM` are declared in `app.json`.
+- The channel is created before the Android 13+ permission request.
+- If exact-alarm permission is unavailable, the reminder is still scheduled but
+  the UI states that Android may deliver it approximately.
+- If notification permission is denied, execution does not start; the plan stays
+  `confirmed` and the UI offers **Retry execution**.
+
+### Web
+
+The web build resolves `reminderScheduler.web.ts`, which never imports or calls
+native notification APIs. It returns an explicit unsupported result, and the UI
+leaves reminders `awaiting_device_execution`.
 
 ## Reproducible Linux builds
 
@@ -330,8 +394,7 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Extension points for the next milestones
 
-- `mobile/src/device/reminders.ts` — Expo Notifications integration.
-- `mobile/src/device/calendar.ts` — Expo Calendar integration.
-- `mobile/src/device/whatsapp.ts` — WhatsApp deep-link integration.
+- `mobile/src/services/calendarScheduler.ts` — Expo Calendar integration.
+- `mobile/src/services/whatsappLauncher.ts` — WhatsApp deep-link integration.
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
   deterministic fallback.

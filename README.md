@@ -107,9 +107,11 @@ docker compose up --build
    plan and records your confirmation.
 7. The result screen shows the plan as `confirmed` and each action as
    `approved`.
-8. Press **Execute approved actions**. The backend dispatches the jobs and the
-   actions become `awaiting_device_execution`. **Nothing is sent or scheduled
-   yet**; the Expo device integrations arrive in the next milestones.
+8. Press **Execute approved actions**. On Android, EldenOS asks for notification
+   permission, schedules a real local notification for each reminder, and
+   reports the result to FastAPI. Calendar and WhatsApp actions remain
+   `awaiting_device_execution`. On the web build, reminders cannot be scheduled;
+   the UI says so and leaves them pending.
 
 If saving succeeds but confirmation fails, the screen keeps the saved plan ID
 and offers **Retry confirmation**. Retrying does not create a second plan.
@@ -163,6 +165,11 @@ physical phone and talks to the backend container over your local network.
    The home screen contains a real multiline `TextInput`. Tap it, then use the
    Wispr Flow floating button to dictate. Dictated text remains editable.
 
+   > **SDK 58 note:** the matching Expo Go build may not be available in the app
+   > stores yet. If Expo Go cannot load the project, use the EAS development
+   > build described below. The reminder integration requires a development
+   > build with the `expo-notifications` native module.
+
 6. If the app shows **"One step to connect."**, `EXPO_PUBLIC_API_URL` is missing
    or the app was not restarted after changing it. `EXPO_PUBLIC_*` values are
    inlined at bundle time, so restart Expo (and use `npx expo start --clear` if
@@ -172,6 +179,55 @@ physical phone and talks to the backend container over your local network.
    the Windows firewall for private networks.
 
 > `EXPO_PUBLIC_*` values are bundled into the client. Never put secrets there.
+
+## Android development build (EAS)
+
+The reminder integration uses `expo-notifications`, a native module. Expo Go may
+not include the SDK 58 version, so a development build is the reliable path.
+
+The project is prepared with:
+
+- `expo-dev-client`
+- `expo-notifications` and its config plugin
+- `mobile/eas.json` with a `development` profile (APK, internal distribution)
+
+EAS is **not authenticated** on this machine, so no cloud build was created.
+To create one:
+
+```bash
+cd mobile
+eas login
+eas init
+eas build --profile development --platform android
+```
+
+Install the resulting APK on the phone, then run:
+
+```bash
+cd mobile
+npx expo start --dev-client
+```
+
+Set `EXPO_PUBLIC_API_URL` to the computer's LAN address before starting.
+
+If EAS is unavailable, a local native build would require a compatible Android
+SDK and JDK 17; this machine does not have that toolchain.
+
+## Reminder permissions and exact alarms
+
+- EldenOS requests notification permission only when the user presses
+  **Execute approved actions** on a plan containing reminders.
+- On Android 13+, the `reminders` notification channel is created before the
+  permission request.
+- The app declares `POST_NOTIFICATIONS` and `SCHEDULE_EXACT_ALARM`.
+- If exact-alarm permission is unavailable, EldenOS still schedules the
+  reminder but clearly says Android may deliver it approximately.
+- If notification permission is denied, execution does not start; the plan stays
+  `confirmed` and the UI offers **Retry execution** after the user enables
+  notifications.
+- The action ID is the notification identifier. A retry checks existing
+  scheduled notifications and reuses the same notification instead of creating
+  a duplicate.
 
 ## Local backend development (optional)
 
@@ -249,6 +305,14 @@ EldenOS/
   ID instead of creating another plan.
 - **Execute approved actions** calls `POST /api/v1/plans/{id}/execute` and shows
   each action as `awaiting_device_execution`.
+- On Android, reminder actions are scheduled as real local notifications with
+  Expo Notifications, and the actual notification ID is reported to FastAPI.
+- Notification permission is requested only when executing a plan with
+  reminders. Denial leaves the plan `confirmed` and offers **Retry execution**.
+- The action ID is the notification identifier; retries reuse an existing
+  scheduled notification instead of creating a duplicate.
+- The web build never calls native notification APIs and leaves reminders
+  `awaiting_device_execution`.
 - `POST /api/v1/plans/{id}/actions/{action_id}/result` records a device success
   or failure and re-aggregates the plan.
 - The UI never claims that an action was executed; it shows
@@ -486,11 +550,10 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 
 ## Not implemented yet
 
-- Device-side execution: Expo Notifications, Expo Calendar and WhatsApp deep
-  links. The backend coordinator and result API are implemented; the Expo
-  integrations arrive next.
-- The UI does not yet submit device results, so actions remain
+- Expo Calendar and WhatsApp deep-link execution. Those actions remain
   `awaiting_device_execution`.
+- Physical Android verification of reminder delivery. The code is implemented
+  and unit-tested; no device or EAS build was available on this machine.
 - LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
 - Physical-device verification of Wispr Flow dictation. The editable input is
