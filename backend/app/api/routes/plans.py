@@ -1,7 +1,7 @@
-"""Plan lifecycle endpoints.
+"""Plan lifecycle and execution endpoints.
 
-Confirmation records the user's decision only. No reminder, calendar or
-WhatsApp action is executed in this milestone.
+Confirmation records the user's decision. Execution dispatches approved actions
+to the client; the backend does not perform device operations itself.
 """
 
 from uuid import UUID
@@ -11,8 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.models import Plan
-from app.schemas.plan import PlanConfirmResponse, PlanCreate, PlanResponse
-from app.services import plan_service
+from app.schemas.execution import ActionResultRequest, PlanExecutionResponse
+from app.schemas.plan import (
+    ActionResponse,
+    PlanConfirmResponse,
+    PlanCreate,
+    PlanResponse,
+)
+from app.services import executor, plan_service
 from app.services.plan_service import PlanStateError
 
 router = APIRouter(prefix="/api/v1/plans", tags=["plans"])
@@ -61,5 +67,77 @@ def confirm_plan(
     )
     return PlanConfirmResponse(
         plan=PlanResponse.model_validate(plan),
+        message=message,
+    )
+
+
+@router.post("/{plan_id}/execute", response_model=PlanExecutionResponse)
+def execute_plan(
+    plan_id: UUID,
+    db: Session = Depends(get_db),
+) -> PlanExecutionResponse:
+    try:
+        plan, message = executor.start_execution(db, plan_id)
+    except executor.PlanNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except executor.ExecutionStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return PlanExecutionResponse(
+        plan_id=plan.id,
+        status=plan.status,
+        actions=[ActionResponse.model_validate(action) for action in plan.actions],
+        message=message,
+    )
+
+
+@router.post(
+    "/{plan_id}/actions/{action_id}/result",
+    response_model=PlanExecutionResponse,
+)
+def record_action_result(
+    plan_id: UUID,
+    action_id: UUID,
+    payload: ActionResultRequest,
+    db: Session = Depends(get_db),
+) -> PlanExecutionResponse:
+    try:
+        plan, message = executor.record_action_result(
+            db,
+            plan_id,
+            action_id,
+            payload,
+        )
+    except executor.PlanNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except executor.ActionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except executor.ResultConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except executor.ExecutionStateError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+
+    return PlanExecutionResponse(
+        plan_id=plan.id,
+        status=plan.status,
+        actions=[ActionResponse.model_validate(action) for action in plan.actions],
         message=message,
     )

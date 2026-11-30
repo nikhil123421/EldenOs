@@ -34,6 +34,7 @@ export type ActionStatus =
   | "needs_clarification"
   | "pending_confirmation"
   | "approved"
+  | "awaiting_device_execution"
   | "executing"
   | "succeeded"
   | "failed"
@@ -78,6 +79,19 @@ export type PlanRecord = {
 export type PlanConfirmResponse = {
   plan: PlanRecord;
   message: string;
+};
+
+export type PlanExecutionResponse = {
+  plan_id: string;
+  status: PlanStatus;
+  actions: ActionRecord[];
+  message: string;
+};
+
+export type ActionResultRequest = {
+  status: "succeeded" | "failed";
+  result?: Record<string, unknown> | null;
+  error_message?: string | null;
 };
 
 export class ApiConfigError extends Error {
@@ -247,5 +261,27 @@ export async function confirmPlan(
   return request<PlanConfirmResponse>(
     `/api/v1/plans/${encodeURIComponent(planId)}/confirm`,
     { method: "POST" }
+  );
+}
+
+export async function executePlan(
+  planId: string
+): Promise<PlanExecutionResponse> {
+  return request<PlanExecutionResponse>(
+    `/api/v1/plans/${encodeURIComponent(planId)}/execute`,
+    { method: "POST" }
+  );
+}
+
+export async function recordActionResult(
+  planId: string,
+  actionId: string,
+  payload: ActionResultRequest
+): Promise<PlanExecutionResponse> {
+  return request<PlanExecutionResponse>(
+    `/api/v1/plans/${encodeURIComponent(planId)}/actions/${encodeURIComponent(
+      actionId
+    )}/result`,
+    { method: "POST", body: JSON.stringify(payload) }
   );
 }

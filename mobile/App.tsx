@@ -237,27 +237,60 @@ export default function App() {
                       title="Your plan is confirmed."
                       message={flow.confirmationResult.message}
                     />
+
                     <Text style={styles.successText}>
-                      {flow.confirmationResult.plan.actions.length === 1
-                        ? "Your action is approved and waiting to be carried out."
-                        : `All ${flow.confirmationResult.plan.actions.length} actions are approved and waiting to be carried out.`}
-                    </Text>
-                    <Text style={styles.successNote}>
-                      Nothing has been sent or scheduled yet. This milestone
-                      records your approval only.
+                      {flow.executionResult
+                        ? flow.executionResult.actions.length === 1
+                          ? "Your action is awaiting device execution."
+                          : `All ${flow.executionResult.actions.length} actions are awaiting device execution.`
+                        : flow.confirmationResult.plan.actions.length === 1
+                          ? "Your action is approved and waiting to be carried out."
+                          : `All ${flow.confirmationResult.plan.actions.length} actions are approved and waiting to be carried out.`}
                     </Text>
 
-                    <View style={styles.actionList}>
-                      {flow.confirmationResult.plan.actions.map(
-                        (action, index) => (
-                          <ActionCard
-                            key={action.id}
-                            action={action}
-                            index={index}
-                            status={action.status}
+                    <Text style={styles.successNote}>
+                      {flow.executionResult
+                        ? "Nothing has been sent or scheduled yet. Device execution arrives in the next milestones."
+                        : "Nothing has been sent or scheduled yet. This milestone records your approval only."}
+                    </Text>
+
+                    {flow.executionResult ? (
+                      <StatusBanner
+                        tone="info"
+                        title="Your actions are ready for device execution."
+                        message={flow.executionResult.message}
+                      />
+                    ) : (
+                      <>
+                        {flow.executionError ? (
+                          <StatusBanner
+                            tone="warning"
+                            title="Execution could not be started"
+                            message={flow.executionError}
                           />
-                        )
-                      )}
+                        ) : null}
+                        <PrimaryButton
+                          label="Execute approved actions"
+                          onPress={() => void flow.execute()}
+                          loading={flow.isExecuting}
+                          disabled={flow.isConfirming}
+                          accessibilityHint="Sends the approved actions to your device for execution."
+                        />
+                      </>
+                    )}
+
+                    <View style={styles.actionList}>
+                      {(flow.executionResult
+                        ? flow.executionResult.actions
+                        : flow.confirmationResult.plan.actions
+                      ).map((action, index) => (
+                        <ActionCard
+                          key={action.id}
+                          action={action}
+                          index={index}
+                          status={action.status}
+                        />
+                      ))}
                     </View>
 
                     <PrimaryButton

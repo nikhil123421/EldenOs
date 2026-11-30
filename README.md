@@ -106,8 +106,10 @@ docker compose up --build
 6. When the plan is complete, press **Confirm these actions**. EldenOS saves the
    plan and records your confirmation.
 7. The result screen shows the plan as `confirmed` and each action as
-   `approved`. **Nothing is sent or scheduled yet.** Execution arrives in a
-   later milestone.
+   `approved`.
+8. Press **Execute approved actions**. The backend dispatches the jobs and the
+   actions become `awaiting_device_execution`. **Nothing is sent or scheduled
+   yet**; the Expo device integrations arrive in the next milestones.
 
 If saving succeeds but confirmation fails, the screen keeps the saved plan ID
 and offers **Retry confirmation**. Retrying does not create a second plan.
@@ -245,7 +247,12 @@ EldenOS/
 - **Confirm these actions** persists the plan and records confirmation. If
   confirmation fails after saving, **Retry confirmation** reuses the same plan
   ID instead of creating another plan.
-- The UI never claims that an action was executed.
+- **Execute approved actions** calls `POST /api/v1/plans/{id}/execute` and shows
+  each action as `awaiting_device_execution`.
+- `POST /api/v1/plans/{id}/actions/{action_id}/result` records a device success
+  or failure and re-aggregates the plan.
+- The UI never claims that an action was executed; it shows
+  `awaiting_device_execution` until a device result is reported.
 - The Android app is designed to show a clear configuration message when
   `EXPO_PUBLIC_API_URL` is missing (not yet verified on a physical device).
 - `POST /api/v1/parse` converts a natural-language instruction into a draft
@@ -364,13 +371,16 @@ extend coverage later without changing the `PlanCreate` contract.
 ## Plan lifecycle API
 
 A plan is one user instruction plus one or more structured actions. The API
-stores the plan; it does not execute actions yet.
+stores the plan and coordinates execution; the device performs the actual
+operations.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/v1/plans` | Create a plan and its actions (HTTP 201) |
 | `GET` | `/api/v1/plans/{id}` | Retrieve a plan with actions ordered by position |
 | `POST` | `/api/v1/plans/{id}/confirm` | Record confirmation; actions become `approved` |
+| `POST` | `/api/v1/plans/{id}/execute` | Dispatch approved actions to the client |
+| `POST` | `/api/v1/plans/{id}/actions/{action_id}/result` | Record a device execution result |
 
 ### Create a plan
 
@@ -400,9 +410,71 @@ curl -X POST http://localhost:8000/api/v1/plans/<plan-id>/confirm
 
 A `pending_confirmation` plan becomes `confirmed`, and its eligible actions
 become `approved`. Confirmation is idempotent. A plan that needs clarification,
-or is already in a terminal state, returns HTTP 409. **No reminder, calendar or
-WhatsApp action is executed in this milestone**, and no action is marked
-`succeeded`.
+or is already in a terminal state, returns HTTP 409. Confirmation does not
+execute anything; use the execution endpoint next.
+
+### Start execution
+
+```bash
+curl -X POST http://localhost:8000/api/v1/plans/<plan-id>/execute
+```
+
+A `confirmed` plan becomes `executing`, and its `approved` actions become
+`awaiting_device_execution`. The response contains the ordered action jobs with
+their real payloads. Repeated calls are safe: an executing plan returns its
+existing jobs, and a terminal plan returns its final state without re-running
+anything.
+
+### Record an action result
+
+```bash
+curl -X POST http://localhost:8000/api/v1/plans/<plan-id>/actions/<action-id>/result \
+  -H "Content-Type: application/json" \
+  -d '{
+    "status": "succeeded",
+    "result": {
+      "platform": "android",
+      "operation": "notification_scheduled",
+      "reference_id": "device-notification-id"
+    }
+  }'
+```
+
+A failed result must include `error_message`:
+
+```json
+{"status": "failed", "error_message": "Notification permission denied"}
+```
+
+The backend records the result transactionally and re-aggregates the plan:
+
+| Action outcomes | Plan status |
+| --- | --- |
+| All succeeded | `completed` |
+| Some succeeded, some failed | `partially_completed` |
+| All failed | `failed` |
+| Any still awaiting device execution | `executing` |
+
+Identical repeated submissions are idempotent. A conflicting result for an
+already terminal action returns HTTP 409.
+
+### Client-side versus server-side responsibilities
+
+FastAPI cannot schedule an Android notification, create a device calendar event
+or open WhatsApp. The backend is the coordinator:
+
+- It validates the plan state and dispatches approved jobs.
+- It records the results the client reports.
+- It aggregates the final plan status.
+
+The Expo app performs the actual device operations in the next milestones:
+
+- Expo Notifications for reminders.
+- Expo Calendar for calendar events.
+- React Native Linking for WhatsApp deep links.
+
+The backend never fabricates a result. An action becomes `succeeded` only after
+the client submits a valid success result.
 
 ### Lifecycle states
 
@@ -410,14 +482,17 @@ Plan: `needs_clarification` → `pending_confirmation` → `confirmed` →
 `executing` → `completed` / `partially_completed` / `failed`, plus `cancelled`.
 
 Action: `needs_clarification` → `pending_confirmation` → `approved` →
-`executing` → `succeeded` / `failed` / `skipped`.
+`awaiting_device_execution` → `succeeded` / `failed`, plus `skipped`.
 
 ## Not implemented yet
 
-- Actual reminder, calendar and WhatsApp execution.
+- Device-side execution: Expo Notifications, Expo Calendar and WhatsApp deep
+  links. The backend coordinator and result API are implemented; the Expo
+  integrations arrive next.
+- The UI does not yet submit device results, so actions remain
+  `awaiting_device_execution`.
 - LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
-- Action execution results (`result` is always `null` after confirmation).
 - Physical-device verification of Wispr Flow dictation. The editable input is
   implemented; device testing is manual.
 

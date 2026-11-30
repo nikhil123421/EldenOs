@@ -112,6 +112,12 @@ function statusMeta(
         color: "#1E3A8A",
         background: "#DBEAFE",
       };
+    case "awaiting_device_execution":
+      return {
+        label: "Awaiting device execution",
+        color: "#1E3A8A",
+        background: "#DBEAFE",
+      };
     case "executing":
       return { label: "In progress", color: "#1E3A8A", background: "#DBEAFE" };
     case "succeeded":

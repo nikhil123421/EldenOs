@@ -5,11 +5,13 @@ import {
   ApiError,
   confirmPlan,
   createPlan,
+  executePlan,
   fetchPing,
   isApiConfigured,
   parseInstruction,
   type PlanConfirmResponse,
   type PlanDraft,
+  type PlanExecutionResponse,
 } from "../api/client";
 
 export const SAMPLE_INSTRUCTION =
@@ -37,6 +39,10 @@ export function useEldenFlow() {
   const [persistedPlanId, setPersistedPlanId] = useState<string | null>(null);
   const [confirmationResult, setConfirmationResult] =
     useState<PlanConfirmResponse | null>(null);
+  const [executionResult, setExecutionResult] =
+    useState<PlanExecutionResponse | null>(null);
+  const [isExecuting, setIsExecuting] = useState(false);
+  const [executionError, setExecutionError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmationError, setConfirmationError] = useState<string | null>(
     null
@@ -46,6 +52,7 @@ export function useEldenFlow() {
   });
   const parsingRef = useRef(false);
   const confirmingRef = useRef(false);
+  const executingRef = useRef(false);
 
   const checkConnection = useCallback(async () => {
     if (!isApiConfigured()) {
@@ -87,6 +94,8 @@ export function useEldenFlow() {
     setErrorMessage(null);
     setConfirmationError(null);
     setConfirmationResult(null);
+    setExecutionResult(null);
+    setExecutionError(null);
     setPersistedPlanId(null);
 
     try {
@@ -113,6 +122,8 @@ export function useEldenFlow() {
     setIsConfirming(true);
     setErrorMessage(null);
     setConfirmationError(null);
+    setExecutionResult(null);
+    setExecutionError(null);
 
     let planId = persistedPlanId;
 
@@ -146,11 +157,38 @@ export function useEldenFlow() {
     }
   }, [draftPlan, isIncomplete, persistedPlanId]);
 
+  const execute = useCallback(async () => {
+    if (
+      !persistedPlanId ||
+      parsingRef.current ||
+      confirmingRef.current ||
+      executingRef.current
+    ) {
+      return;
+    }
+
+    executingRef.current = true;
+    setIsExecuting(true);
+    setExecutionError(null);
+
+    try {
+      const result = await executePlan(persistedPlanId);
+      setExecutionResult(result);
+    } catch (error) {
+      setExecutionError(friendlyError(error));
+    } finally {
+      executingRef.current = false;
+      setIsExecuting(false);
+    }
+  }, [persistedPlanId]);
+
   const reset = useCallback(() => {
     setInputText("");
     setDraftPlan(null);
     setPersistedPlanId(null);
     setConfirmationResult(null);
+    setExecutionResult(null);
+    setExecutionError(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -160,6 +198,8 @@ export function useEldenFlow() {
     setDraftPlan(null);
     setPersistedPlanId(null);
     setConfirmationResult(null);
+    setExecutionResult(null);
+    setExecutionError(null);
     setErrorMessage(null);
     setConfirmationError(null);
   }, []);
@@ -172,6 +212,9 @@ export function useEldenFlow() {
     isConfirming,
     persistedPlanId,
     confirmationResult,
+    executionResult,
+    isExecuting,
+    executionError,
     errorMessage,
     confirmationError,
     connection,
@@ -179,6 +222,7 @@ export function useEldenFlow() {
     checkConnection,
     parse,
     confirm,
+    execute,
     reset,
     fillSample,
   };

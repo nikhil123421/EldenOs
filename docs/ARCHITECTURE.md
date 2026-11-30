@@ -143,15 +143,70 @@ POST /api/v1/plans
                                                confirmed
                                           actions: approved
                                                    │
-                                    (execution arrives in a later milestone)
+                                    POST .../execute
                                                    ▼
-                          executing → completed / partially_completed / failed
+                                               executing
+                                    actions: awaiting_device_execution
+                                                   │
+                          POST .../actions/{id}/result (per action)
+                                                   ▼
+                          completed / partially_completed / failed
 ```
 
 Confirmation is a safety boundary: it records the user's decision and moves
 eligible actions to `approved`, but it never executes an action, never marks an
 action `succeeded`, and never fabricates a result. Repeated confirmation is
 idempotent.
+
+## Execution orchestration
+
+The backend is a coordinator, not a device executor. FastAPI cannot schedule an
+Android notification, create a device calendar event or open WhatsApp, so the
+Expo app performs those operations and reports the outcome.
+
+### Start execution
+
+`POST /api/v1/plans/{id}/execute`
+
+- Requires a `confirmed` plan.
+- Atomically moves the plan to `executing` and every `approved` action to
+  `awaiting_device_execution`.
+- Returns the ordered action jobs with their stored payloads.
+- Repeated calls are safe: an executing plan returns its existing jobs; a
+  terminal plan returns its final state without re-running anything.
+
+### Record a result
+
+`POST /api/v1/plans/{id}/actions/{action_id}/result`
+
+- Accepts only `succeeded` or `failed`.
+- A success must include a JSON `result` with an `operation`; a failure must
+  include `error_message`.
+- The action must belong to the plan and be `awaiting_device_execution` (or
+  `executing`).
+- Identical repeated submissions are idempotent; a conflicting result for a
+  terminal action returns HTTP 409.
+
+### Aggregation
+
+| Action outcomes | Plan status |
+| --- | --- |
+| All succeeded | `completed` |
+| Some succeeded, some failed | `partially_completed` |
+| All failed | `failed` |
+| Any still awaiting device execution | `executing` |
+
+The plan never becomes `completed` while an action is still pending. The backend
+never marks an action `succeeded` on its own; only a valid client result does.
+
+### Idempotency guarantees
+
+- Action IDs are stable and are the unit of idempotency.
+- Starting execution twice does not duplicate jobs.
+- Submitting the same result twice returns the existing state.
+- Submitting a different result for a terminal action is rejected.
+- The mobile executor must use the action ID as its device-operation key so a
+  retry does not schedule the same reminder or calendar event twice.
 
 ## Instruction parser
 
@@ -241,13 +296,20 @@ POST /api/v1/parse ──► draft (actions + clarifications)
               POST /api/v1/plans/{id}/confirm
                       │
                       ├── success ──► confirmed + approved cards
+                      │                  │  Execute approved actions
+                      │                  ▼
+                      │          POST /api/v1/plans/{id}/execute
+                      │                  │
+                      │                  ▼
+                      │          executing + awaiting_device_execution cards
                       └── failure ──► keep plan ID, offer Retry confirmation
 ```
 
 The client never marks an action `succeeded`. Confirmation only records
-approval. The web build calls the same relative `/api/...` paths as the direct
-backend API; Nginx proxies them unchanged, and the two paths return identical
-parser results for the same request body.
+approval. Execution dispatches jobs; the device integrations report results in
+later milestones. The web build calls the same relative `/api/...` paths as the
+direct backend API; Nginx proxies them unchanged, and the two paths return
+identical parser results for the same request body.
 
 ## Reproducible Linux builds
 
@@ -268,7 +330,8 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Extension points for the next milestones
 
+- `mobile/src/device/reminders.ts` — Expo Notifications integration.
+- `mobile/src/device/calendar.ts` — Expo Calendar integration.
+- `mobile/src/device/whatsapp.ts` — WhatsApp deep-link integration.
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
   deterministic fallback.
-- `backend/app/services/executor.py` — action execution and result reporting.
-- `mobile/app/` — review, clarification and confirmation screens.
