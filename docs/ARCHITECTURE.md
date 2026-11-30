@@ -265,6 +265,15 @@ produce identical output. No network, LLM or external NLP dependency is used.
   draft, parsing, confirmation, persisted plan ID and errors.
 - `mobile/src/hooks/useSpeech.ts` — spoken-feedback state (language, status,
   availability) and listen/stop actions.
+- `mobile/src/hooks/useVoiceInput.ts` — microphone state machine (idle,
+  recording, processing, error) and transcript insertion.
+- `mobile/src/services/browserRecorder.web.ts` — browser recording and WAV
+  conversion; `browserRecorder.ts` is the native stub.
+- `mobile/src/services/audioConversion.ts` — pure downmix/resample/PCM/WAV/base64
+  helpers.
+- `mobile/src/components/VoiceInput.tsx` — large microphone control, timer,
+  language selector and error display.
+- `mobile/src/pwa/registerServiceWorker.ts` — PWA service worker registration.
 - `mobile/src/services/speechService.ts` — Expo Speech wrapper with voice
   selection, overlap prevention and graceful fallback.
 - `mobile/src/services/speechSummary.ts` — pure spoken-summary builders from
@@ -531,6 +540,35 @@ docker run --rm -v "$PWD/mobile:/app" -w /app node:24-alpine \
 
 Then rebuild. Do not "fix" this by ignoring install errors.
 
+## PWA delivery
+
+- `mobile/public/manifest.json` — installable manifest (standalone, icons,
+  theme/background colors, scope `/`).
+- `mobile/public/index.html` — HTML shell with manifest link, Apple metadata and
+  viewport; Expo injects the hashed bundle.
+- `mobile/public/sw.js` — minimal service worker: network-first navigation,
+  stale-while-revalidate assets, **no caching** of `/api/`, transcription, audio
+  or results, and old caches deleted on activate.
+- `mobile/src/pwa/registerServiceWorker.ts` — registers the worker only in a
+  secure context.
+- `mobile/nginx.conf` — `manifest.json` as `application/manifest+json`, `sw.js`
+  with `no-store` and `Service-Worker-Allowed: /`, `/api/` proxy with a 60 s read
+  timeout for transcription.
+
+## Web execution behavior
+
+- **WhatsApp:** `wa.me` click-to-chat opens the composer with the message
+  prefilled. The user presses Send. EldenOS records only that the composer
+  opened.
+- **Calendar:** the web build cannot write to the device calendar. It offers a
+  Google Calendar draft link; the action stays `awaiting_device_execution` until
+  the user completes it in Google Calendar.
+- **Reminders:** the web build cannot schedule reliable background
+  notifications. Reminders stay `awaiting_device_execution`. A page-only timer
+  is not presented as a reliable reminder.
+- **Spoken feedback:** Expo Speech uses the browser Web Speech API when
+  available; the written summary is always shown.
+
 ## Extension points for the next milestones
 
 - `backend/app/services/llm.py` — optional structured-output LLM adapter with
@@ -540,18 +578,53 @@ Then rebuild. Do not "fix" this by ignoring install errors.
 
 ## Voice input and spoken feedback
 
-EldenOS is voice-first in both directions, using two separate mechanisms.
+EldenOS is voice-first in both directions.
 
-### Voice input: Wispr Flow (external)
+### Voice input: in-app microphone + Wispr Flow API
 
-- Wispr Flow is a separate Android dictation app. It types into the focused
-  field of any app.
-- EldenOS provides a real multiline React Native `TextInput` with focus styling,
-  multiline editing, keyboard handling and accessibility labels. It does not
-  record audio, does not use a microphone API and does not integrate Wispr
-  Flow's SDK.
-- The dictated text stays editable; the user reviews it before pressing
-  **Prepare my plan**.
+The PWA records audio in the browser and sends it to the backend, which calls
+Wispr. There is no external dictation app.
+
+```
+Microphone button (VoiceInput.tsx)
+   │  navigator.mediaDevices.getUserMedia + MediaRecorder
+   ▼
+browserRecorder.web.ts
+   │  Blob (WebM/MP4)
+   ▼
+audioConversion.ts
+   │  AudioContext.decodeAudioData → downmix mono → resample 16 kHz
+   │  → Int16 PCM → WAV header → base64
+   ▼
+POST /api/v1/transcription/wispr   (same origin through Nginx)
+   │
+   ▼
+backend/app/api/routes/transcription.py
+   │  Pydantic validation (base64, WAV magic, size limits)
+   ▼
+backend/app/services/wispr.py
+   │  POST https://platform-api.wisprflow.ai/api/v1/dash/api
+   │  Authorization: Bearer <WISPR_FLOW_API_KEY>
+   ▼
+{"text", "detected_language", "id"}
+   │
+   ▼
+useVoiceInput.ts → mergeTranscript() → existing instruction input
+   │
+   ▼
+Prepare my plan → parse → review → confirm → execute  (unchanged)
+```
+
+Key properties:
+
+- The API key lives only in backend settings (`WISPR_FLOW_API_KEY`). It is never
+  sent to the browser and never logged.
+- The transcript is inserted, never auto-parsed or auto-executed.
+- Recording is capped at 60 seconds; tracks are stopped on stop, cancel, unmount
+  and error; audio contexts are closed.
+- Base64 conversion is chunked to avoid call-stack overflow.
+- Without a key the endpoint returns `503 {"code":"wispr_not_configured"}`; the
+  UI explains it and never fabricates a transcript.
 
 ### Spoken feedback: Expo Speech (in-app)
 

@@ -5,12 +5,17 @@ India. The goal is to let someone describe everyday phone tasks in natural
 language — reminders, calendar entries, WhatsApp messages — and have the
 assistant turn that into clear, confirmable actions.
 
-> **Milestone status:** the full workflow is implemented — instruction input
-> (typed or dictated with Wispr Flow), deterministic parsing, review,
-> confirmation, Android reminders, calendar events, WhatsApp message
-> preparation, and spoken feedback with Expo Speech. The browser app works
-> without any API key. Physical Android verification and the EAS cloud build
-> are still outstanding; see [Verification status](#verification-status).
+> **Milestone status:** EldenOS is now delivered as an installable **PWA** with
+> an in-app microphone that transcribes through the **Wispr Flow Voice Interface
+> API** (via the FastAPI backend). The full workflow — voice or typed input →
+> parse → review → confirm → execute — works in the browser. The Android APK
+> remains in the repository but is no longer the submission target.
+>
+> **Wispr API access is not configured on this machine**, so live transcription
+> has **not** been verified against the real Wispr service. The recording,
+> conversion and backend adapter are implemented and unit-tested with mocks; the
+> endpoint returns a structured `503 wispr_not_configured` until a key is set.
+> See [Verification status](#verification-status).
 
 ## Stack
 
@@ -96,10 +101,9 @@ docker compose up --build
 
 ## Using EldenOS
 
-1. Open http://localhost:8080 (or the Android app).
-2. Tap the large text box and type, or use the Wispr Flow floating button to
-   dictate. Wispr Flow inserts text into the focused field; EldenOS does not
-   receive raw audio or control Wispr Flow.
+1. Open http://localhost:8080 (or the installed PWA).
+2. Tap the large **microphone** button and speak, or type in the text box. The
+   transcript is inserted into the instruction box; review and edit it.
 3. Press **Prepare my plan**.
 4. Review the action cards. Each card shows the category, the details EldenOS
    understood, and any missing information.
@@ -154,7 +158,65 @@ always optional and always mirrored in writing.
 - **Web:** browsers that support the Web Speech API can speak; if no voices are
   available the written summary is still shown.
 
-## Android demo setup (standalone APK)
+## Progressive Web App (PWA)
+
+The Expo Web export is served as an installable PWA.
+
+- **Manifest:** `mobile/public/manifest.json` — name `EldenOS`, short name
+  `EldenOS`, `display: standalone`, `start_url: /`, `scope: /`, theme `#1D4ED8`,
+  background `#F7F4EE`, 192×192 and 512×512 icons plus a maskable icon.
+- **Icons:** generated from the existing `mobile/assets/icon.png` into
+  `mobile/public/icons/`.
+- **HTML shell:** `mobile/public/index.html` adds the manifest link, Apple mobile
+  web app metadata, viewport and theme color. Expo injects the hashed bundle.
+- **Service worker:** `mobile/public/sw.js`, registered from
+  `mobile/src/pwa/registerServiceWorker.ts` only in a secure context.
+  - Network-first navigation, stale-while-revalidate for static assets.
+  - **Never** caches `/api/`, transcription, audio or execution results.
+  - A new version deletes older caches, so deployments are not stuck.
+- **Nginx:** serves `manifest.json` as `application/manifest+json`, serves
+  `sw.js` with `Cache-Control: no-store` and `Service-Worker-Allowed: /`, and
+  keeps the `/api/` proxy.
+
+Install it from Android Chrome via **Menu → Install app** (requires HTTPS or
+localhost).
+
+## In-app voice input (Wispr Flow)
+
+The microphone is inside EldenOS; there is no external dictation app or floating
+bubble.
+
+1. Tap **Speak your instruction**. The browser asks for microphone permission.
+2. EldenOS records with `MediaRecorder` (WebM/MP4 depending on the browser),
+   shows a live timer, and stops automatically at **60 seconds**.
+3. The recording is decoded with `AudioContext`, downmixed to mono, resampled to
+   **16 kHz**, converted to **signed 16-bit PCM** and wrapped in a real WAV
+   header (`mobile/src/services/audioConversion.ts`).
+4. The base64 WAV is sent to `POST /api/v1/transcription/wispr`. The backend
+   forwards it to Wispr with the server-side API key.
+5. The transcript is **inserted** into the instruction box. It is never parsed
+   or executed automatically — the user reviews and edits it.
+
+Language modes: **Auto**, **English**, **हिन्दी**, and **English + हिन्दी**
+(code-switching). Only these are offered; other languages are not claimed.
+
+### Configuring Wispr
+
+Voice input needs an approved Wispr organization and an API key
+(<https://platform.wisprflow.ai>). Set it **only** on the server:
+
+```bash
+# root .env (git-ignored) or your deployment secret store
+WISPR_FLOW_API_KEY=your-key-here
+```
+
+Then restart the backend (`docker compose up -d backend`). Without a key the
+endpoint returns `503 {"code":"wispr_not_configured"}` and the PWA shows
+"Voice transcription is not set up on this server yet. You can still type your
+instruction." No fake transcript is ever returned.
+
+The key is never exposed to the browser and is never placed in an
+`EXPO_PUBLIC_*` variable.
 
 The LAN-based demo requires the laptop and phone to stay on the **same Wi-Fi
 network** for the whole demonstration.
@@ -739,24 +801,49 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 | Capability | Status |
 | --- | --- |
 | Backend parser, plan lifecycle, execution results | Verified by 91 backend tests |
-| Frontend flow, schedulers, orchestrator, speech service and summaries | Verified by 148 frontend tests (Vitest, mocked native modules) |
+| Wispr transcription endpoint and adapter | Verified by 16 backend tests with a **mocked** upstream (`httpx.MockTransport`) |
+| Frontend flow, schedulers, orchestrator, speech, audio conversion, recorder, transcription client | Verified by 180 frontend tests (Vitest, mocked browser/native APIs) |
 | Expo Web export | Verified (`npx expo export --platform web`) |
 | Docker stack (db, backend, web) | Verified healthy; `http://localhost:8080` loads |
-| Browser parse → review → confirm → execute (web fallback) | Verified in a browser |
-| Android reminders, calendar events, contact picker, WhatsApp composer | Implemented and unit-tested with mocks; **not verified on a physical device** |
-| Wispr Flow dictation into the text field | Implemented (real multiline `TextInput`); **not verified on a physical device** |
-| Expo Speech read-back on Android | Implemented and unit-tested with mocks; **not verified on a physical device** |
-| Standalone preview APK | **Not built** — EAS is not authenticated on this machine |
+| PWA manifest, icons, service worker | Verified in a browser: manifest valid, service worker **activated**, secure context |
+| Nginx manifest content type / `sw.js` no-store | Verified (`application/manifest+json`, `no-cache, no-store`) |
+| `/api/v1/ping` through Nginx | Verified `{"status":"ok","db":"ok"}` |
+| Browser parse → review → confirm → execute | Verified in a browser (3 actions, confirmed, dispatched) |
+| Transcription endpoint through Nginx | Verified returns `503 wispr_not_configured` (no key configured) |
+| **Live Wispr transcription** | **Not verified** — no `WISPR_FLOW_API_KEY` on this machine |
+| Microphone recording on a real phone over HTTPS | **Not verified** — no HTTPS deployment available here |
+| Android reminders, calendar, contacts, WhatsApp, Expo Speech | Implemented and unit-tested with mocks; not verified on a physical device |
+| Standalone preview APK | Built earlier; no longer the submission target |
 
 ## Not implemented yet
 
+- Live Wispr transcription (needs an approved organization and API key).
+- A public HTTPS deployment for phone testing (see below).
+- Reliable background reminders in the PWA. The browser cannot fire a
+  notification while the PWA is closed without server-backed Web Push, which is
+  not implemented. Reminders stay `awaiting_device_execution` on web.
 - Automatic WhatsApp sending, delivery receipts or read receipts. EldenOS only
   opens the composer.
-- Physical Android verification of reminders, calendar events, WhatsApp contact
-  selection, Wispr Flow dictation and Expo Speech. The code is implemented and
-  unit-tested; EAS is unauthenticated on this machine so no cloud build exists.
 - LLM-based parsing and broader Hindi/regional-language coverage.
-- LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
+
+## HTTPS deployment for phone testing
+
+Microphone access requires a secure context. `http://localhost:8080` works on the
+laptop, but a phone needs **HTTPS**.
+
+Practical options (none is set up in this repository):
+
+1. **Cloudflare Tunnel** (no inbound ports, free):
+   ```bash
+   cloudflared tunnel --url http://localhost:8080
+   ```
+   Open the printed `https://…trycloudflare.com` URL on the phone. Same-origin
+   `/api/` keeps working through Nginx.
+2. **ngrok:** `ngrok http 8080`.
+3. **A real host** with a TLS certificate and the same Nginx config.
+
+Do not commit tunnel tokens or certificates. The backend Wispr key stays on the
+server; only the web origin is exposed.
 
 ## Troubleshooting
 

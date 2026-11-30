@@ -34,7 +34,6 @@
     },
     "android": {
       "package": "com.eldenos.app",
-      "usesCleartextTraffic": true,
       "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
       "permissions": [
         "POST_NOTIFICATIONS",
@@ -54,7 +53,15 @@
     "web": {
       "bundler": "metro",
       "output": "single",
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "EldenOS",
+      "shortName": "EldenOS",
+      "themeColor": "#1D4ED8",
+      "backgroundColor": "#F7F4EE",
+      "display": "standalone",
+      "startUrl": "/",
+      "scope": "/",
+      "lang": "en-IN"
     }
   }
 }

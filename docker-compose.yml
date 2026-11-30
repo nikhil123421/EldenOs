@@ -33,6 +33,9 @@ services:
       ENVIRONMENT: ${ENVIRONMENT:-development}
       LLM_ENABLED: ${LLM_ENABLED:-false}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      WISPR_FLOW_API_KEY: ${WISPR_FLOW_API_KEY:-}
+      WISPR_API_URL: ${WISPR_API_URL:-https://platform-api.wisprflow.ai/api/v1/dash/api}
+      WISPR_TIMEOUT_SECONDS: ${WISPR_TIMEOUT_SECONDS:-30}
     ports:
       - "8000:8000"
     depends_on:

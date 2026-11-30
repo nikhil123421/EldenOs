@@ -18,12 +18,14 @@ import { ClarificationPanel } from "./src/components/ClarificationPanel";
 import { PrimaryButton } from "./src/components/PrimaryButton";
 import { SpeechControls } from "./src/components/SpeechControls";
 import { StatusBanner } from "./src/components/StatusBanner";
+import { VoiceInput } from "./src/components/VoiceInput";
 import { WhatsAppPanel } from "./src/components/WhatsAppPanel";
 import {
   type ConnectionState,
   useEldenFlow,
 } from "./src/hooks/useEldenFlow";
 import { useSpeech } from "./src/hooks/useSpeech";
+import { useVoiceInput } from "./src/hooks/useVoiceInput";
 import {
   buildConfirmationSpeech,
   buildExecutionSpeech,
@@ -53,8 +55,16 @@ function connectionMeta(connection: ConnectionState): {
         label: "Backend not configured",
         canRetry: true,
       };
+    case "error":
+      return {
+        color: colors.danger,
+        label: connection.message
+          ? `Cannot reach EldenOS: ${connection.message}`
+          : "Cannot reach the EldenOS service",
+        canRetry: true,
+      };
     default:
-      return { color: colors.danger, label: "Offline", canRetry: true };
+      return { color: colors.danger, label: "Cannot reach the EldenOS service", canRetry: true };
   }
 }
 
@@ -88,6 +98,11 @@ function ConnectionIndicator({
 export default function App() {
   const flow = useEldenFlow();
   const speech = useSpeech();
+  const voice = useVoiceInput({
+    getCurrentText: () => flow.inputText,
+    setText: flow.setInputText,
+    disabled: flow.isParsing || flow.isConfirming,
+  });
   const { width } = useWindowDimensions();
   const [isFocused, setIsFocused] = useState(false);
   const isWide = width >= 760;
@@ -207,9 +222,14 @@ export default function App() {
                 editable={!flow.isParsing && !flow.isConfirming}
               />
               <Text style={styles.inputHint}>
-                Tap the text box, use the Wispr Flow floating button to speak,
-                and then review the transcribed text.
+                Tap the microphone to speak, or type your instruction. You can
+                review and edit the text before preparing your plan.
               </Text>
+
+              <VoiceInput
+                voice={voice}
+                disabled={flow.isParsing || flow.isConfirming}
+              />
 
               <Pressable
                 accessibilityRole="button"
