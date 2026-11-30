@@ -92,6 +92,26 @@ docker compose down -v
 docker compose up --build
 ```
 
+## Using EldenOS
+
+1. Open http://localhost:8080 (or the Expo Go app).
+2. Tap the large text box and type, or use the Wispr Flow floating button to
+   dictate. Wispr Flow inserts text into the focused field; EldenOS does not
+   receive raw audio or control Wispr Flow.
+3. Press **Prepare my plan**.
+4. Review the action cards. Each card shows the category, the details EldenOS
+   understood, and any missing information.
+5. If a clarification appears, edit the instruction and press **Update plan**.
+   The old draft is replaced by the new backend response.
+6. When the plan is complete, press **Confirm these actions**. EldenOS saves the
+   plan and records your confirmation.
+7. The result screen shows the plan as `confirmed` and each action as
+   `approved`. **Nothing is sent or scheduled yet.** Execution arrives in a
+   later milestone.
+
+If saving succeeds but confirmation fails, the screen keeps the saved plan ID
+and offers **Retry confirmation**. Retrying does not create a second plan.
+
 ## Run the Android app with Expo Go
 
 The Android app is **not** served by Docker. It runs through Expo Go on a
@@ -137,6 +157,9 @@ physical phone and talks to the backend container over your local network.
 
 5. Scan the QR code with Expo Go on the phone. The phone and computer must be
    on the same network.
+
+   The home screen contains a real multiline `TextInput`. Tap it, then use the
+   Wispr Flow floating button to dictate. Dictated text remains editable.
 
 6. If the app shows **"One step to connect."**, `EXPO_PUBLIC_API_URL` is missing
    or the app was not restarted after changing it. `EXPO_PUBLIC_*` values are
@@ -197,8 +220,12 @@ EldenOS/
     ├── App.tsx
     ├── app.json
     ├── .env.example
-    ├── src/api/client.ts
-    ├── src/theme.ts
+    ├── src/
+    │   ├── api/client.ts
+    │   ├── components/{ActionCard,ClarificationPanel,PrimaryButton,StatusBanner}.tsx
+    │   ├── hooks/useEldenFlow.ts
+    │   ├── utils/format.ts
+    │   └── theme.ts
     └── assets/
 ```
 
@@ -209,8 +236,16 @@ EldenOS/
 - `GET /health` runs a real `SELECT 1` and returns `503` when PostgreSQL is
   unavailable.
 - `GET /api/v1/ping` returns backend and database status for the UI.
-- The web UI implements loading, connected, degraded, error and unconfigured
-  states, with a retry action.
+- The home screen accepts typed or dictated instructions in a real multiline
+  `TextInput`, with a sample shortcut and a backend connection indicator.
+- **Prepare my plan** calls `POST /api/v1/parse` and renders the actual returned
+  actions as accessible reminder, calendar and WhatsApp cards.
+- Missing information produces a clarification panel; editing the instruction
+  and pressing **Update plan** replaces the draft with the new backend response.
+- **Confirm these actions** persists the plan and records confirmation. If
+  confirmation fails after saving, **Retry confirmation** reuses the same plan
+  ID instead of creating another plan.
+- The UI never claims that an action was executed.
 - The Android app is designed to show a clear configuration message when
   `EXPO_PUBLIC_API_URL` is missing (not yet verified on a physical device).
 - `POST /api/v1/parse` converts a natural-language instruction into a draft
@@ -379,12 +414,12 @@ Action: `needs_clarification` → `pending_confirmation` → `approved` →
 
 ## Not implemented yet
 
-- Voice capture and Wispr Flow dictation flow.
-- LLM-based parsing and broader Hindi/regional-language coverage.
-- Clarification question and confirmation screens in the UI.
 - Actual reminder, calendar and WhatsApp execution.
+- LLM-based parsing and broader Hindi/regional-language coverage.
 - LLM integration (the `LLM_ENABLED` / `OPENAI_API_KEY` settings are reserved).
 - Action execution results (`result` is always `null` after confirmation).
+- Physical-device verification of Wispr Flow dictation. The editable input is
+  implemented; device testing is manual.
 
 ## Troubleshooting
 

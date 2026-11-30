@@ -1,226 +1,282 @@
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import {
-  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
 
+import { ActionCard } from "./src/components/ActionCard";
+import { ClarificationPanel } from "./src/components/ClarificationPanel";
+import { PrimaryButton } from "./src/components/PrimaryButton";
+import { StatusBanner } from "./src/components/StatusBanner";
 import {
-  ApiConfigError,
-  fetchPing,
-  isApiConfigured,
-  type PingResponse,
-} from "./src/api/client";
+  type ConnectionState,
+  useEldenFlow,
+} from "./src/hooks/useEldenFlow";
 import { colors, radius, spacing, typography } from "./src/theme";
 
-type CheckState =
-  | { kind: "loading" }
-  | { kind: "ok"; data: PingResponse }
-  | { kind: "degraded"; data: PingResponse }
-  | { kind: "error"; message: string }
-  | { kind: "unconfigured" };
-
-type Tone = "ok" | "warn" | "error" | "idle";
-
-function toneColor(tone: Tone): string {
-  switch (tone) {
+function connectionMeta(connection: ConnectionState): {
+  color: string;
+  label: string;
+  canRetry: boolean;
+} {
+  switch (connection.kind) {
     case "ok":
-      return colors.success;
-    case "warn":
-      return colors.warning;
-    case "error":
-      return colors.danger;
+      return { color: colors.success, label: "Connected", canRetry: false };
+    case "degraded":
+      return {
+        color: colors.warning,
+        label: "Service running, database unavailable",
+        canRetry: true,
+      };
+    case "checking":
+      return { color: colors.textMuted, label: "Checking connection…", canRetry: false };
+    case "unconfigured":
+      return {
+        color: colors.warning,
+        label: "Backend not configured",
+        canRetry: true,
+      };
     default:
-      return colors.textMuted;
+      return { color: colors.danger, label: "Offline", canRetry: true };
   }
 }
 
-function StatusRow({
-  label,
-  value,
-  tone,
+function ConnectionIndicator({
+  connection,
+  onRetry,
 }: {
-  label: string;
-  value: string;
-  tone: Tone;
+  connection: ConnectionState;
+  onRetry: () => void;
 }) {
+  const meta = connectionMeta(connection);
+
   return (
-    <View style={styles.statusRow}>
-      <View style={[styles.statusDot, { backgroundColor: toneColor(tone) }]} />
-      <Text style={styles.statusLabel}>{label}</Text>
-      <Text style={[styles.statusValue, { color: toneColor(tone) }]}>{value}</Text>
+    <View style={styles.connectionRow}>
+      <View style={[styles.connectionDot, { backgroundColor: meta.color }]} />
+      <Text style={styles.connectionText}>{meta.label}</Text>
+      {meta.canRetry ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Retry connection"
+          onPress={onRetry}
+          style={styles.connectionRetry}
+        >
+          <Text style={styles.connectionRetryText}>Retry</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 export default function App() {
-  const [state, setState] = useState<CheckState>({ kind: "loading" });
+  const flow = useEldenFlow();
   const { width } = useWindowDimensions();
+  const [isFocused, setIsFocused] = useState(false);
   const isWide = width >= 760;
 
-  const check = useCallback(async () => {
-    if (!isApiConfigured()) {
-      setState({ kind: "unconfigured" });
-      return;
-    }
-
-    setState({ kind: "loading" });
-
-    try {
-      const data = await fetchPing();
-      setState(
-        data.db === "ok" ? { kind: "ok", data } : { kind: "degraded", data }
-      );
-    } catch (error) {
-      setState({
-        kind: "error",
-        message:
-          error instanceof ApiConfigError
-            ? error.message
-            : "We could not reach the EldenOS service. Check that it is running, then try again.",
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    void check();
-  }, [check]);
-
-  const backendTone: Tone =
-    state.kind === "ok"
-      ? "ok"
-      : state.kind === "degraded"
-        ? "warn"
-        : state.kind === "loading"
-          ? "idle"
-          : state.kind === "unconfigured"
-            ? "warn"
-            : "error";
-
-  const backendValue =
-    state.kind === "ok"
-      ? "Connected"
-      : state.kind === "degraded"
-        ? "Connected"
-        : state.kind === "loading"
-          ? "Checking…"
-          : state.kind === "unconfigured"
-            ? "Not configured"
-            : "Unavailable";
-
-  const databaseTone: Tone =
-    state.kind === "ok"
-      ? "ok"
-      : state.kind === "degraded"
-        ? "warn"
-        : "idle";
-
-  const databaseValue =
-    state.kind === "ok"
-      ? "Connected"
-      : state.kind === "degraded"
-        ? "Unavailable"
-        : state.kind === "loading"
-          ? "Checking…"
-          : "Unknown";
-
-  let headline = "EldenOS is ready.";
-  let detail = "Your assistant is connected and ready to help.";
-  let headlineColor: string = colors.text;
-
-  if (state.kind === "loading") {
-    headline = "Checking your assistant…";
-    detail = "This usually takes a moment.";
-  } else if (state.kind === "degraded") {
-    headline = "EldenOS is running.";
-    detail = "The service is up, but the database is not available yet.";
-    headlineColor = colors.warning;
-  } else if (state.kind === "error") {
-    headline = "We can't reach EldenOS.";
-    detail = state.message;
-    headlineColor = colors.danger;
-  } else if (state.kind === "unconfigured") {
-    headline = "One step to connect.";
-    detail =
-      "Set EXPO_PUBLIC_API_URL in a local .env file to the address of the computer running the backend, then restart Expo.";
-    headlineColor = colors.warning;
-  }
+  const hasDraft = flow.draftPlan !== null;
+  const isConfirmed = flow.confirmationResult !== null;
+  const prepareLabel = hasDraft ? "Update plan" : "Prepare my plan";
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View style={[styles.container, isWide && styles.containerWide]}>
-          <View style={styles.header}>
-            <Text style={styles.brand} accessibilityRole="header">
-              EldenOS
-            </Text>
-            <Text style={styles.subtitle}>Your everyday assistant.</Text>
-          </View>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
+          <View style={[styles.container, isWide && styles.containerWide]}>
+            <View style={styles.header}>
+              <Text style={styles.brand} accessibilityRole="header">
+                EldenOS
+              </Text>
+              <Text style={styles.subtitle}>Your everyday assistant.</Text>
+              <Text style={styles.welcome}>
+                Namaste! What would you like me to help you with today?
+              </Text>
+            </View>
 
-          <View style={styles.card} accessibilityLiveRegion="polite">
-            {state.kind === "loading" ? (
-              <ActivityIndicator
-                size="large"
-                color={colors.accent}
-                style={styles.spinner}
+            <ConnectionIndicator
+              connection={flow.connection}
+              onRetry={() => void flow.checkConnection()}
+            />
+
+            <View style={styles.inputCard}>
+              <Text style={styles.inputLabel}>Tell me what you need to do</Text>
+              <TextInput
+                style={[styles.input, isFocused && styles.inputFocused]}
+                multiline
+                value={flow.inputText}
+                onChangeText={flow.setInputText}
+                onFocus={() => setIsFocused(true)}
+                onBlur={() => setIsFocused(false)}
+                placeholder="Tell me what you need to do. For example, remind me about my medicine and prepare a message for Rahul..."
+                placeholderTextColor={colors.textMuted}
+                accessibilityLabel="Your instruction"
+                accessibilityHint="Type or dictate what you would like EldenOS to do."
+                textAlignVertical="top"
+                autoCapitalize="sentences"
+                maxLength={4000}
+                editable={!flow.isParsing && !flow.isConfirming}
               />
-            ) : (
-              <View style={[styles.badge, { backgroundColor: headlineColor }]}>
-                <Text style={styles.badgeMark}>
-                  {state.kind === "ok" ? "✓" : "!"}
-                </Text>
-              </View>
-            )}
+              <Text style={styles.inputHint}>
+                Tap the text box, then use the Wispr Flow floating button to
+                speak.
+              </Text>
 
-            <Text style={[styles.headline, { color: headlineColor }]}>
-              {headline}
-            </Text>
-            <Text style={styles.detail}>{detail}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Fill in an example instruction"
+                onPress={flow.fillSample}
+                style={styles.sampleButton}
+              >
+                <Text style={styles.sampleButtonText}>Try an example</Text>
+              </Pressable>
 
-            <View style={styles.statusGroup}>
-              <StatusRow
-                label="Backend"
-                value={backendValue}
-                tone={backendTone}
-              />
-              <StatusRow
-                label="Database"
-                value={databaseValue}
-                tone={databaseTone}
+              <PrimaryButton
+                label={prepareLabel}
+                onPress={() => void flow.parse()}
+                loading={flow.isParsing}
+                disabled={
+                  flow.isConfirming || flow.inputText.trim().length === 0
+                }
+                accessibilityHint="Sends your instruction to EldenOS and shows the actions it understood."
               />
             </View>
 
-            {state.kind !== "loading" ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Check the connection again"
-                onPress={() => void check()}
-                style={({ pressed }) => [
-                  styles.button,
-                  pressed && styles.buttonPressed,
-                ]}
-              >
-                <Text style={styles.buttonText}>Check again</Text>
-              </Pressable>
+            {flow.errorMessage ? (
+              <StatusBanner
+                tone="error"
+                title="Something needs attention"
+                message={flow.errorMessage}
+              />
             ) : null}
-          </View>
 
-          <Text style={styles.footer}>
-            Foundation build. Voice input, AI planning and reminders are not
-            enabled yet.
-          </Text>
-        </View>
-      </ScrollView>
+            {flow.draftPlan ? (
+              <View style={styles.draftSection}>
+                <View style={styles.summaryCard}>
+                  <Text style={styles.sectionEyebrow}>
+                    Here's what I understood
+                  </Text>
+                  <Text style={styles.summaryText}>
+                    {flow.draftPlan.summary}
+                  </Text>
+                  <Text style={styles.summaryMeta}>
+                    {flow.draftPlan.actions.length}{" "}
+                    {flow.draftPlan.actions.length === 1 ? "action" : "actions"}
+                  </Text>
+                </View>
+
+                {flow.isIncomplete ? (
+                  <ClarificationPanel
+                    clarifications={flow.draftPlan.clarifications}
+                    actions={flow.draftPlan.actions}
+                  />
+                ) : null}
+
+                <View style={styles.actionList}>
+                  {flow.draftPlan.actions.map((action, index) => (
+                    <ActionCard
+                      key={`${action.action_type}-${index}`}
+                      action={action}
+                      index={index}
+                    />
+                  ))}
+                </View>
+
+                {!flow.isIncomplete && !isConfirmed ? (
+                  <View style={styles.confirmCard}>
+                    <Text style={styles.sectionEyebrow}>
+                      Here's what I'll do.
+                    </Text>
+                    <Text style={styles.confirmText}>
+                      Please check the actions above. Confirming approves them,
+                      but they are not carried out yet.
+                    </Text>
+
+                    {flow.confirmationError ? (
+                      <StatusBanner
+                        tone="warning"
+                        title="Confirmation not completed"
+                        message={flow.confirmationError}
+                      />
+                    ) : null}
+
+                    <PrimaryButton
+                      label={
+                        flow.persistedPlanId
+                          ? "Retry confirmation"
+                          : "Confirm these actions"
+                      }
+                      onPress={() => void flow.confirm()}
+                      loading={flow.isConfirming}
+                      disabled={flow.isParsing}
+                      accessibilityHint="Saves the plan and records your confirmation."
+                    />
+                  </View>
+                ) : null}
+
+                {isConfirmed && flow.confirmationResult ? (
+                  <View style={styles.successCard}>
+                    <StatusBanner
+                      tone="success"
+                      title="Your plan is confirmed."
+                      message={flow.confirmationResult.message}
+                    />
+                    <Text style={styles.successText}>
+                      {flow.confirmationResult.plan.actions.length === 1
+                        ? "Your action is approved and waiting to be carried out."
+                        : `All ${flow.confirmationResult.plan.actions.length} actions are approved and waiting to be carried out.`}
+                    </Text>
+                    <Text style={styles.successNote}>
+                      Nothing has been sent or scheduled yet. This milestone
+                      records your approval only.
+                    </Text>
+
+                    <View style={styles.actionList}>
+                      {flow.confirmationResult.plan.actions.map(
+                        (action, index) => (
+                          <ActionCard
+                            key={action.id}
+                            action={action}
+                            index={index}
+                            status={action.status}
+                          />
+                        )
+                      )}
+                    </View>
+
+                    <PrimaryButton
+                      label="Start a new request"
+                      onPress={flow.reset}
+                      variant="secondary"
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Text style={styles.footer}>
+              EldenOS prepares and confirms plans. Reminders, calendar events and
+              WhatsApp messages are not sent yet.
+            </Text>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -230,21 +286,25 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  flex: {
+    flex: 1,
+  },
   scrollContent: {
     flexGrow: 1,
     alignItems: "center",
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xl,
+    paddingTop: spacing.xl,
+    paddingBottom: spacing.xxl,
   },
   container: {
     width: "100%",
-    maxWidth: 720,
-  },
-  containerWide: {
     maxWidth: 760,
   },
+  containerWide: {
+    maxWidth: 820,
+  },
   header: {
-    marginBottom: spacing.lg,
+    marginBottom: spacing.md,
   },
   brand: {
     fontSize: typography.brand,
@@ -257,96 +317,164 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     marginTop: spacing.xs,
   },
-  card: {
+  welcome: {
+    fontSize: 24,
+    lineHeight: 34,
+    fontWeight: "600",
+    color: colors.text,
+    marginTop: spacing.md,
+  },
+  connectionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    marginBottom: spacing.sm,
+  },
+  connectionDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    marginRight: spacing.xs,
+  },
+  connectionText: {
+    flex: 1,
+    fontSize: typography.caption,
+    color: colors.textMuted,
+  },
+  connectionRetry: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: spacing.sm,
+  },
+  connectionRetryText: {
+    fontSize: typography.caption,
+    color: colors.accent,
+    fontWeight: "700",
+  },
+  inputCard: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
     padding: spacing.lg,
-    alignItems: "center",
     shadowColor: "#000000",
     shadowOpacity: 0.06,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },
     elevation: 3,
   },
-  spinner: {
-    marginBottom: spacing.md,
-  },
-  badge: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.md,
-  },
-  badgeMark: {
-    color: colors.onAccent,
-    fontSize: 34,
+  inputLabel: {
+    fontSize: 24,
+    lineHeight: 32,
     fontWeight: "800",
+    color: colors.text,
   },
-  headline: {
-    fontSize: typography.headline,
-    fontWeight: "800",
-    textAlign: "center",
-  },
-  detail: {
+  input: {
+    marginTop: spacing.sm,
+    minHeight: 150,
+    maxHeight: 260,
+    borderWidth: 2,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
     fontSize: typography.body,
-    lineHeight: 30,
+    lineHeight: 28,
+    color: colors.text,
+    backgroundColor: colors.surface,
+  },
+  inputFocused: {
+    borderColor: colors.accent,
+  },
+  inputHint: {
+    fontSize: typography.caption,
+    lineHeight: 24,
     color: colors.textMuted,
-    textAlign: "center",
     marginTop: spacing.sm,
   },
-  statusGroup: {
-    width: "100%",
-    marginTop: spacing.lg,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    paddingTop: spacing.md,
-    gap: spacing.sm,
-  },
-  statusRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: 44,
-  },
-  statusDot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    marginRight: spacing.sm,
-  },
-  statusLabel: {
-    flex: 1,
-    fontSize: typography.label,
-    color: colors.text,
-    fontWeight: "600",
-  },
-  statusValue: {
-    fontSize: typography.label,
-    fontWeight: "700",
-  },
-  button: {
-    marginTop: spacing.lg,
-    width: "100%",
-    minHeight: 60,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accent,
-    alignItems: "center",
+  sampleButton: {
+    alignSelf: "flex-start",
+    minHeight: 48,
     justifyContent: "center",
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.sm,
+    marginTop: spacing.xs,
   },
-  buttonPressed: {
-    backgroundColor: colors.accentPressed,
-  },
-  buttonText: {
-    color: colors.onAccent,
-    fontSize: typography.button,
+  sampleButtonText: {
+    fontSize: typography.label,
+    color: colors.accent,
     fontWeight: "700",
+    textDecorationLine: "underline",
+  },
+  draftSection: {
+    marginTop: spacing.lg,
+  },
+  summaryCard: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
+  sectionEyebrow: {
+    fontSize: typography.caption,
+    fontWeight: "800",
+    color: colors.textMuted,
+    letterSpacing: 1,
+    textTransform: "uppercase",
+  },
+  summaryText: {
+    fontSize: 24,
+    lineHeight: 34,
+    fontWeight: "700",
+    color: colors.text,
+    marginTop: spacing.xs,
+  },
+  summaryMeta: {
+    fontSize: typography.caption,
+    color: colors.textMuted,
+    marginTop: spacing.xs,
+  },
+  actionList: {
+    marginTop: spacing.sm,
+  },
+  confirmCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 2,
+    borderColor: colors.accent,
+    padding: spacing.lg,
+    marginTop: spacing.lg,
+  },
+  confirmText: {
+    fontSize: typography.body,
+    lineHeight: 28,
+    color: colors.textMuted,
+    marginTop: spacing.xs,
+    marginBottom: spacing.sm,
+  },
+  successCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+    marginTop: spacing.lg,
+  },
+  successText: {
+    fontSize: 24,
+    lineHeight: 34,
+    fontWeight: "700",
+    color: colors.text,
+    marginTop: spacing.md,
+  },
+  successNote: {
+    fontSize: typography.caption,
+    lineHeight: 24,
+    color: colors.textMuted,
+    marginTop: spacing.sm,
+    marginBottom: spacing.sm,
   },
   footer: {
-    marginTop: spacing.lg,
+    marginTop: spacing.xl,
     fontSize: typography.caption,
     lineHeight: 24,
     color: colors.textMuted,

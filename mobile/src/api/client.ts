@@ -1,9 +1,9 @@
 /**
- * Small API client for the EldenOS backend.
+ * API client for the EldenOS backend.
  *
- * Web: requests use the relative `/api/v1/ping` path. Nginx serves the static
- * Expo export and proxies `/api/` to the FastAPI container, so the browser
- * only ever talks to one origin.
+ * Web: requests use relative `/api/...` paths. Nginx serves the static Expo
+ * export and proxies `/api/` to FastAPI, so the browser only talks to one
+ * origin.
  *
  * Android: `localhost` points at the phone itself, so the backend base URL
  * must be supplied explicitly through `EXPO_PUBLIC_API_URL`.
@@ -18,6 +18,68 @@ export type PingResponse = {
   db: string;
 };
 
+export type ActionType = "reminder" | "calendar_event" | "whatsapp_message";
+
+export type PlanStatus =
+  | "needs_clarification"
+  | "pending_confirmation"
+  | "confirmed"
+  | "executing"
+  | "completed"
+  | "partially_completed"
+  | "failed"
+  | "cancelled";
+
+export type ActionStatus =
+  | "needs_clarification"
+  | "pending_confirmation"
+  | "approved"
+  | "executing"
+  | "succeeded"
+  | "failed"
+  | "skipped";
+
+export type ActionDraft = {
+  action_type: ActionType;
+  title: string;
+  payload: Record<string, unknown>;
+  missing_fields: string[];
+};
+
+export type PlanDraft = {
+  source_text: string;
+  summary: string;
+  actions: ActionDraft[];
+  clarifications: string[];
+};
+
+export type ActionRecord = ActionDraft & {
+  id: string;
+  plan_id: string;
+  position: number;
+  status: ActionStatus;
+  result: Record<string, unknown> | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PlanRecord = {
+  id: string;
+  source_text: string;
+  summary: string;
+  status: PlanStatus;
+  clarifications: string[];
+  actions: ActionRecord[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type PlanConfirmResponse = {
+  plan: PlanRecord;
+  message: string;
+};
+
 export class ApiConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -25,7 +87,18 @@ export class ApiConfigError extends Error {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 6000;
+export class ApiError extends Error {
+  readonly status: number | null;
+
+  constructor(message: string, status: number | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+const PING_TIMEOUT_MS = 6000;
+const REQUEST_TIMEOUT_MS = 15000;
 
 function normalizeBaseUrl(value: string): string {
   return value.trim().replace(/\/+$/, "");
@@ -48,7 +121,43 @@ export function isApiConfigured(): boolean {
   return getApiBaseUrl() !== null;
 }
 
-export async function fetchPing(): Promise<PingResponse> {
+function extractDetail(data: unknown): string | null {
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  const detail = (data as { detail?: unknown }).detail;
+  if (typeof detail === "string") {
+    return detail;
+  }
+
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { msg?: unknown }).msg === "string"
+        ) {
+          return (item as { msg: string }).msg;
+        }
+        return null;
+      })
+      .filter((message): message is string => Boolean(message));
+
+    if (messages.length > 0) {
+      return messages.join(" ");
+    }
+  }
+
+  return null;
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  timeoutMs: number = REQUEST_TIMEOUT_MS
+): Promise<T> {
   const baseUrl = getApiBaseUrl();
 
   if (baseUrl === null) {
@@ -58,29 +167,85 @@ export async function fetchPing(): Promise<PingResponse> {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${baseUrl}/api/v1/ping`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
+    const response = await fetch(`${baseUrl}${path}`, {
+      ...options,
+      headers: {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers ?? {}),
+      },
       signal: controller.signal,
     });
 
-    if (!response.ok) {
-      throw new Error(`The backend responded with status ${response.status}.`);
+    const text = await response.text();
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
     }
 
-    return (await response.json()) as PingResponse;
+    if (!response.ok) {
+      throw new ApiError(
+        extractDetail(data) ??
+          `The service responded with status ${response.status}.`,
+        response.status
+      );
+    }
+
+    if (data === null) {
+      throw new ApiError(
+        "The service returned an unexpected response.",
+        response.status
+      );
+    }
+
+    return data as T;
   } catch (error) {
-    if (error instanceof ApiConfigError) {
+    if (error instanceof ApiError || error instanceof ApiConfigError) {
       throw error;
     }
     if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("The backend did not respond in time.");
+      throw new ApiError(
+        "The service took too long to respond. Please try again."
+      );
     }
-    throw new Error("The backend could not be reached.");
+    throw new ApiError(
+      "We could not reach the EldenOS service. Please check your connection and try again."
+    );
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function fetchPing(): Promise<PingResponse> {
+  return request<PingResponse>("/api/v1/ping", { method: "GET" }, PING_TIMEOUT_MS);
+}
+
+export async function parseInstruction(sourceText: string): Promise<PlanDraft> {
+  return request<PlanDraft>("/api/v1/parse", {
+    method: "POST",
+    body: JSON.stringify({ source_text: sourceText }),
+  });
+}
+
+export async function createPlan(draft: PlanDraft): Promise<PlanRecord> {
+  return request<PlanRecord>("/api/v1/plans", {
+    method: "POST",
+    body: JSON.stringify(draft),
+  });
+}
+
+export async function confirmPlan(
+  planId: string
+): Promise<PlanConfirmResponse> {
+  return request<PlanConfirmResponse>(
+    `/api/v1/plans/${encodeURIComponent(planId)}/confirm`,
+    { method: "POST" }
+  );
 }

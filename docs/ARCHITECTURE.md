@@ -202,15 +202,52 @@ produce identical output. No network, LLM or external NLP dependency is used.
 
 ## Frontend structure
 
-- `mobile/App.tsx` — the single foundation screen and its states.
-- `mobile/src/api/client.ts` — platform-aware base URL resolution, timeout and
-  error normalisation.
+- `mobile/App.tsx` — the home screen: instruction input, review, clarification
+  and confirmation states.
+- `mobile/src/api/client.ts` — typed API client for ping, parse, create and
+  confirm; platform-aware base URL, timeouts and friendly errors.
+- `mobile/src/hooks/useEldenFlow.ts` — screen-level state machine for input,
+  draft, parsing, confirmation, persisted plan ID and errors.
+- `mobile/src/components/ActionCard.tsx` — accessible reminder/calendar/WhatsApp
+  card with friendly date/time formatting.
+- `mobile/src/components/ClarificationPanel.tsx` — missing-detail questions.
+- `mobile/src/components/PrimaryButton.tsx` — large accessible action button.
+- `mobile/src/components/StatusBanner.tsx` — info/success/warning/error banner.
+- `mobile/src/utils/format.ts` — ISO date/time to friendly labels.
 - `mobile/src/theme.ts` — large-type, high-contrast design tokens.
 - `mobile/app.json` — `web.bundler: "metro"`, `web.output: "single"`.
 
 The web export is produced at image build time with
 `npx expo export --platform web`. Metro's development server is never exposed
 to evaluators.
+
+## Frontend flow
+
+```
+input text
+   │  Prepare my plan
+   ▼
+POST /api/v1/parse ──► draft (actions + clarifications)
+   │
+   ├── clarifications or missing fields ──► clarification panel
+   │                                          edit + Update plan
+   │                                          (reparse replaces the draft)
+   └── complete ──► review cards
+                      │  Confirm these actions
+                      ▼
+              POST /api/v1/plans  (persist once)
+                      │
+                      ▼
+              POST /api/v1/plans/{id}/confirm
+                      │
+                      ├── success ──► confirmed + approved cards
+                      └── failure ──► keep plan ID, offer Retry confirmation
+```
+
+The client never marks an action `succeeded`. Confirmation only records
+approval. The web build calls the same relative `/api/...` paths as the direct
+backend API; Nginx proxies them unchanged, and the two paths return identical
+parser results for the same request body.
 
 ## Reproducible Linux builds
 
